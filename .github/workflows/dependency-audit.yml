@@ -1,0 +1,41 @@
+# Checks the verifier's one dependency (`cryptography`, and what it pulls in)
+# against the PyPI advisory database with pip-audit. The job fails when the
+# version that requirements.txt installs today has a published vulnerability.
+#
+# It also runs weekly, because a new advisory can land without any change to
+# this repository. Same rules as verify-samples.yml: no third-party actions,
+# plain git checkout, the Python that ships on GitHub's runner.
+name: dependency-audit
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 13 * * 1"   # Mondays 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out this commit
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "$REPO" "$SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Audit requirements.txt
+        run: |
+          # pip-audit lives in its own venv so its own packages are not audited.
+          python3 -m venv /tmp/audit-env
+          /tmp/audit-env/bin/pip install --quiet "pip-audit==2.10.1"
+          # Resolves requirements.txt the way a user's pip would, then checks
+          # every resulting version. --strict: fail if any could not be checked.
+          /tmp/audit-env/bin/pip-audit --strict --desc on -r requirements.txt
