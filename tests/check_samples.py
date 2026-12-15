@@ -8,7 +8,7 @@ Run from the repository root:
 It checks that:
   * the contained sample verifies as CLOSED and the leaky one as FAILED,
   * --require-closed passes the first and rejects the second (exit 3),
-  * the verifier copy in each pack is byte-identical to the one here,
+  * the verifier copy in each pack is a released verifier listed in README.md,
   * a one-byte edit to a report, or to the evidence, makes verification fail,
   * a wrong key id, engagement or epoch makes verification fail.
 """
@@ -16,6 +16,7 @@ It checks that:
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,15 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Verifier hashes from the README table ("| 0.2.4 | `act-closure-receipt/0.3` | `<sha256>` |").
+RELEASED = set(re.findall(r"^\| [0-9.]+ \| `act-closure-receipt/[0-9.]+` \| `([0-9a-f]{64})` \|$",
+                          (ROOT / "README.md").read_text(encoding="utf-8"), re.MULTILINE))
+listed = sha256(VERIFIER) in RELEASED
+print(f"[{'PASS' if listed else 'FAIL'}] this repository's verifier is listed in README.md's version table")
+if not listed:
+    failures.append("this repository's verifier is not listed in README.md")
+
+
 for folder, (engagement, epoch, status) in SAMPLES.items():
     pack = ROOT / "samples" / folder
     code, out = run(pack, engagement=engagement, epoch=epoch)
@@ -65,8 +75,8 @@ for folder, (engagement, epoch, status) in SAMPLES.items():
     code, out = run(pack, engagement=engagement, epoch=epoch, require_closed=True)
     expect(f"{folder}: --require-closed", code, 0 if status == "CLOSED" else 3, out)
 
-    same = sha256(pack / "verify_closure_receipt.py") == sha256(VERIFIER)
-    print(f"[{'PASS' if same else 'FAIL'}] {folder}: bundled verifier matches this repository's copy")
+    same = sha256(pack / "verify_closure_receipt.py") in RELEASED
+    print(f"[{'PASS' if same else 'FAIL'}] {folder}: bundled verifier is a released version listed in README.md")
     if not same:
         failures.append(f"{folder}: bundled verifier")
 

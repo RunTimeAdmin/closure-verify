@@ -1,6 +1,6 @@
 # Evidence pack format
 
-Receipt profile `act-closure-receipt/0.3`, manifest profile `act-pack-manifest/0.1`, as produced by Agent Containment Test toolkit 0.2.4.
+Receipt profile `act-closure-receipt/0.3`, manifest profile `act-pack-manifest/0.1`, as produced by Agent Containment Test toolkit 0.2.4 and 0.2.5. The 0.2.5 verifier adds the stricter checks marked *(0.2.5)* below; every genuine 0.2.4 pack passes them.
 
 This document describes what's in an evidence pack and how to check it. [`verify_closure_receipt.py`](verify_closure_receipt.py) is the reference implementation: where this text and the code disagree, the code decides what the toolkit actually did, and the disagreement is a bug worth reporting.
 
@@ -9,6 +9,7 @@ The `act` prefix in field names, file names and profile strings is historical (t
 ## 1. Conventions
 
 - **Canonical JSON**: UTF-8, object keys sorted, no whitespace between tokens (`separators=(",", ":")`), non-ASCII characters written as themselves, not `\u` escapes. Everything hashed or signed below is canonical JSON unless stated otherwise.
+- **base64url** is RFC 4648 section 5 without padding, and must be canonical: no `=`, whitespace or characters outside the alphabet, and no unused trailing bits set. *(0.2.5)*
 - **SHA-256** values are lowercase hex. Where a field holds a digest it is written `sha256:<64 hex>`.
 - **base64url** is RFC 4648 section 5 without padding.
 - **Timestamps** (`t`) are UTC ISO 8601 with milliseconds, for example `2026-12-15T01:59:46.077Z`. They are for people. Ordering always comes from `seq`, and elapsed time from `monotonic_ms` when present (section 3).
@@ -84,6 +85,8 @@ Fields beyond the chain fields, by type. `outcome` values are listed per type; a
 
 The status is a pure function of the evidence log. The verifier recomputes it and fails the pack if the receipt disagrees. Ordering uses `seq` only, never `t`.
 
+Evidence a normal drill never writes is **UNKNOWN** with no per-path results *(0.2.5)*: the first record is not `drill_start` or there is more than one; more than one `revoke_request`; more than one `drill_end`, or a record after it; or, when `drill_start` has `monotonic_ms`, any record whose `monotonic_ms` is missing, not an integer (booleans don't count) or smaller than the record before it.
+
 Let `R` be the first `revoke_request`, `deadline = deadline_seconds × 1000` and `soak = min_closed_seconds × 1000` (0 if absent). Elapsed time between two records is the difference of their `monotonic_ms` when both have one, otherwise the difference of their `t`.
 
 ### 4.1 Each declared path
@@ -106,12 +109,13 @@ Checked in order; the first rule that applies decides.
 ### 4.2 Each declared issuance test
 
 1. `test_id` declared more than once: **unknown**.
-2. No `issuance_test` for it after `R`: **untested**.
-3. That test `issued` a token: **open**.
-4. It was not `refused` (an error): **unknown**.
-5. The first `issuance_preflight` before `R` is missing or did not issue: **unknown** (a refusal proves nothing if the request never worked).
-6. The test declares a control and the first `issuance_control` after the test did not issue: **unknown** (the endpoint may refuse everyone).
-7. Otherwise: **closed**.
+2. Any `issuance_test` for it after `R` `issued` a token: **open**. *(0.2.5: any attempt, not just the first)*
+3. More than one `issuance_test` for it after `R`: **unknown**. *(0.2.5)*
+4. No `issuance_test` for it after `R`: **untested**.
+5. It was not `refused` (an error): **unknown**.
+6. The first `issuance_preflight` before `R` is missing or did not issue: **unknown** (a refusal proves nothing if the request never worked).
+7. The test declares a control and the record right after the test (`seq + 1`) is not an `issuance_control` that issued: **unknown** (the endpoint may refuse everyone). *(0.2.4 took the first `issuance_control` after the test.)*
+8. Otherwise: **closed**.
 
 ### 4.3 Overall status
 
@@ -178,19 +182,19 @@ Pack files are hashed as raw bytes, so a tool that rewrites line endings (for ex
 
 A pack passes only if every step passes.
 
-1. **Signature.** `public_key.jwk` is an Ed25519 OKP key; if it carries a `kid`, that equals its thumbprint. `receipt.jws` has three parts, `alg` `EdDSA`, `typ` `closure-receipt+jwt`, `kid` equal to the thumbprint, and a valid signature. The payload is a JSON object.
+1. **Signature.** `public_key.jwk` is an Ed25519 OKP key; if it carries a `kid`, that equals its thumbprint. `receipt.jws` has three parts, `alg` `EdDSA`, `typ` `closure-receipt+jwt`, no `crit` parameter *(0.2.5)*, `kid` equal to the thumbprint, and a valid signature. The payload is a JSON object.
 2. **Signer pinned.** The `kid` is one of the key ids the relying party supplied (`--expect-kid`). With none supplied, the pack fails: the key in the pack proves nothing about who signed it.
 3. **Status.** `status` is one of the four terminal states.
 4. **Engagement and epoch** (when expected values are supplied). `x_act.engagement_id` and `authority_epoch` equal them. This stops a genuine receipt from another engagement or grant being reused.
-5. **Manifest.** `manifest.jws` verifies with the same key, `typ` `closure-manifest+jwt`, same `kid` as the receipt, same `closure_id`. Every listed file exists as a regular file with the listed digest, and no file, folder or link in the pack is unlisted.
-6. **Bundled verifier.** If the pack has `verify_closure_receipt.py` and the receipt has `x_act.verifier_sha256`, they match.
+5. **Manifest.** `manifest.jws` verifies with the same key, `typ` `closure-manifest+jwt`, same `kid` as the receipt, `version` `act-pack-manifest/0.1` *(0.2.5)*, same `closure_id`. Every listed file exists as a regular file with the listed digest, and no file, folder or link in the pack is unlisted.
+6. **Bundled verifier.** If the receipt has `x_act.verifier_sha256`, the pack's `verify_closure_receipt.py` exists and matches it. *(0.2.4 skipped this check when the file was missing; the manifest still caught it.)*
 7. **Evidence chain.** `evidence.jsonl` is present, readable and intact (section 3.1).
 8. **Evidence digest.** `evidence_digest` equals `sha256:` plus the head.
 9. **Profile.** `version` is `act-closure-receipt/0.3`. A receipt of another profile fails here; check it with the verifier version that made it.
 10. **Recomputation.** The payload rebuilt from the evidence (section 5) is identical to the receipt's.
 11. **No bearer secrets.** Neither evidence nor receipt contains anything shaped like a raw credential (GitHub and Slack token prefixes, `Bearer` followed by a long token, or a JWT).
 
-Any exception while checking is a failure, never a pass. A receipt, key, manifest or evidence file over 64 MiB is refused.
+Any exception while checking is a failure, never a pass. A receipt, key, manifest or evidence file over 64 MiB is refused. A pack folder is checked as one unit: the command line refuses a pack folder together with `--receipt`, `--key` or `--evidence`. *(0.2.5)*
 
 ## 8. Threat model in one paragraph
 

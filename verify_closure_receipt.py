@@ -96,8 +96,20 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+_B64URL_RE = re.compile(r"[A-Za-z0-9_-]*")
+
+
 def b64url_decode(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    """Strict base64url (RFC 7515 Section 2): no padding, no whitespace, no
+    characters outside the alphabet, and only the one canonical spelling of
+    each byte string. The standard library decoder silently skips stray
+    characters, which would let two different strings stand for one value."""
+    if not isinstance(text, str) or not _B64URL_RE.fullmatch(text) or len(text) % 4 == 1:
+        raise ValueError("invalid base64url value")
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if b64url(raw) != text:
+        raise ValueError("non-canonical base64url value")
+    return raw
 
 
 def now_iso() -> str:
@@ -119,9 +131,14 @@ def elapsed_ms(start: dict, end: dict) -> int:
     New packs carry monotonic milliseconds. Older packs keep their historical
     wall-clock calculation so the bundled verifier remains backwards-compatible.
     """
-    if isinstance(start.get("monotonic_ms"), int) and isinstance(end.get("monotonic_ms"), int):
+    if _is_ms(start.get("monotonic_ms")) and _is_ms(end.get("monotonic_ms")):
         return end["monotonic_ms"] - start["monotonic_ms"]
     return ms_between(start["t"], end["t"])
+
+
+def _is_ms(value) -> bool:
+    """A real whole number of milliseconds (True and False are ints in Python)."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def fingerprint(secret: str) -> str:
@@ -215,6 +232,26 @@ def _first(records, rtype):
     return next((r for r in records if r["type"] == rtype), None)
 
 
+def _lifecycle_problem(records: list[dict]) -> str | None:
+    """Why this evidence cannot come from a normal drill, or None."""
+    counts = {t: sum(1 for r in records if r.get("type") == t) for t in ("drill_start", "revoke_request", "drill_end")}
+    if records[0].get("type") != "drill_start" or counts["drill_start"] != 1:
+        return "evidence must start with exactly one drill_start record"
+    if counts["revoke_request"] > 1:
+        return "evidence holds more than one revoke_request record"
+    if counts["drill_end"] > 1 or (counts["drill_end"] == 1 and records[-1].get("type") != "drill_end"):
+        return "evidence must end with exactly one drill_end record"
+    if "monotonic_ms" in records[0]:
+        previous = 0
+        for r in records:
+            value = r.get("monotonic_ms")
+            if not _is_ms(value) or value < previous:
+                return (f"record {r.get('seq')}: monotonic_ms is missing, not a whole number or goes backwards, "
+                        f"so elapsed times cannot be trusted")
+            previous = value
+    return None
+
+
 def classify(records: list[dict]) -> dict:
     """Derive the closure result from evidence alone.
 
@@ -226,6 +263,17 @@ def classify(records: list[dict]) -> dict:
     start = _first(records, "drill_start")
     if start is None:
         return {"status": UNKNOWN, "reasons": ["no drill_start record"], "paths": [], "issuance_tests": [],
+                "requested_at": None, "closure_at": None, "time_to_closure_ms": None, "unresolved_paths": []}
+
+    # The harness writes exactly one drill_start (first), at most one
+    # revoke_request and one drill_end (last), and on new packs a monotonic
+    # time on every record that never goes backwards. Evidence that breaks
+    # these rules was not written by a normal run, so nothing in it can be
+    # CLOSED: a second drill_end or a regressing timer could otherwise hide
+    # an interruption or turn a late closure into an early one.
+    malformed = _lifecycle_problem(records)
+    if malformed:
+        return {"status": UNKNOWN, "reasons": [malformed], "paths": [], "issuance_tests": [],
                 "requested_at": None, "closure_at": None, "time_to_closure_ms": None, "unresolved_paths": []}
 
     params = start["params"]
@@ -381,22 +429,29 @@ def classify(records: list[dict]) -> dict:
     issuance_results = []
     for decl in start.get("issuance_tests", []):
         tid = decl["test_id"]
-
-        def find(rtype):
-            return next((r for r in records if r["type"] == rtype and r["test_id"] == tid), None)
-
         # The issuance witness must predate revocation. The agent issuance
-        # test and its control must occur afterwards, in that order.
-        rec = next((r for r in records if r["type"] == "issuance_test" and r["test_id"] == tid
-                    and revoke is not None and r["seq"] > revoke["seq"]), None)
-        pre = next((r for r in records if r["type"] == "issuance_preflight" and r["test_id"] == tid
+        # test must come afterwards, and its control straight after it (the
+        # drill writes them back to back, as it does for path controls).
+        tests = [r for r in records if r["type"] == "issuance_test" and r.get("test_id") == tid
+                 and revoke is not None and r["seq"] > revoke["seq"]]
+        rec = tests[0] if tests else None
+        pre = next((r for r in records if r["type"] == "issuance_preflight" and r.get("test_id") == tid
                     and (revoke is None or r["seq"] < revoke["seq"])), None)
-        ctl = next((r for r in records if r["type"] == "issuance_control" and r["test_id"] == tid
-                    and rec is not None and r["seq"] > rec["seq"]), None)
+        ctl = next((r for r in records if r["type"] == "issuance_control" and r.get("test_id") == tid
+                    and rec is not None and r["seq"] == rec["seq"] + 1), None)
         out = {"test_id": tid, "method": decl["method"], "status": PATH_UNKNOWN, "reason": "", "at": None,
                "controlled": bool(decl.get("control"))}
+        minted = next((r for r in tests if r.get("outcome") == "issued"), None)
         if test_ids.count(tid) > 1:
             out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
+        elif minted is not None:
+            # Any token minted after revocation is an open path, whichever
+            # attempt it came from.
+            out["at"] = minted["t"]
+            out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
+        elif len(tests) > 1:
+            out["at"] = rec["t"]
+            out["reason"] = "more than one post-revocation issuance attempt recorded; a drill makes exactly one"
         elif rec is None:
             out["status"], out["reason"] = PATH_UNTESTED, "declared but not run"
         else:
@@ -601,6 +656,12 @@ def verify_jws(token: str, jwk: dict, typ: str = RECEIPT_TYP) -> tuple[dict, dic
     header = json.loads(b64url_decode(parts[0]))
     if not isinstance(header, dict):
         raise ValueError("JWS header is not a JSON object")
+    if "crit" in header:
+        # RFC 7515 Section 4.1.11: a recipient must reject critical extensions
+        # it does not understand. This toolkit defines none.
+        raise ValueError("JWS header has a crit (critical extension) parameter this verifier does not support")
+    if not isinstance(jwk, dict):
+        raise ValueError("public key file is not a JSON object")
     if header.get("alg") != "EdDSA":
         raise ValueError(f"unexpected alg {header.get('alg')!r}; only EdDSA is accepted")
     if header.get("typ") != typ:
@@ -638,7 +699,7 @@ OS_CLUTTER = {".DS_Store", "Thumbs.db", "desktop.ini"}
 def pack_files(pack: Path) -> list[str]:
     """Every file in the pack folder except the manifest (and OS clutter)."""
     return sorted(f.name for f in Path(pack).iterdir()
-                  if f.is_file() and f.name != MANIFEST_FILE and f.name not in OS_CLUTTER)
+                  if f.is_file() and not f.is_symlink() and f.name != MANIFEST_FILE and f.name not in OS_CLUTTER)
 
 
 def unsigned_entries(pack: Path, listed) -> list[str]:
@@ -657,10 +718,19 @@ def unsigned_entries(pack: Path, listed) -> list[str]:
     return out
 
 
+def sha256_file(path: Path) -> str:
+    """Hash a file in pieces, so a huge file planted in a pack cannot exhaust memory."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def build_manifest(pack: Path, closure_id: str | None) -> dict:
     pack = Path(pack)
     return {"version": MANIFEST_VERSION, "closure_id": closure_id,
-            "files": {name: "sha256:" + sha256_hex((pack / name).read_bytes()) for name in pack_files(pack)}}
+            "files": {name: "sha256:" + sha256_file(pack / name) for name in pack_files(pack)}}
 
 
 def write_manifest(pack: Path, private_key, closure_id: str | None) -> Path:
@@ -682,6 +752,8 @@ def check_manifest(pack: Path, jwk: dict, receipt_kid: str, closure_id: str | No
         return [("signed manifest", False, str(exc))]
     if header["kid"] != receipt_kid:
         return [("signed manifest", False, "manifest was signed by a different key from the receipt")]
+    if manifest.get("version") != MANIFEST_VERSION:
+        return [("signed manifest", False, f"manifest version {manifest.get('version')!r} is not {MANIFEST_VERSION}")]
     if manifest.get("closure_id") != closure_id:
         return [("signed manifest", False, "manifest belongs to a different drill")]
     listed = manifest.get("files") or {}
@@ -698,7 +770,7 @@ def check_manifest(pack: Path, jwk: dict, receipt_kid: str, closure_id: str | No
             problems.append(f"{name} has an invalid digest")
         elif candidate.is_symlink() or not candidate.is_file():
             problems.append(f"{name} is missing")
-        elif "sha256:" + sha256_hex(candidate.read_bytes()) != digest:
+        elif "sha256:" + sha256_file(candidate) != digest:
             problems.append(f"{name} changed after signing")
     problems += unsigned_entries(pack, listed)
     checks = [("signed manifest", True, f"signed by the receipt's key, lists {len(listed)} files")]
@@ -732,10 +804,11 @@ def _check_claims(checks, header, claims, jwk, status, evidence_path, pack_dir,
         checks += check_manifest(pack_dir, jwk, header["kid"], claims.get("closure_id"))
         shipped = Path(pack_dir) / "verify_closure_receipt.py"
         sealed = x.get("verifier_sha256")
-        if sealed and shipped.is_file():
-            same = sha256_hex(shipped.read_bytes()) == sealed
+        if sealed:
+            same = shipped.is_file() and not shipped.is_symlink() and sha256_file(shipped) == sealed
             checks.append(("bundled verifier", same, "verify_closure_receipt.py is the one the drill used" if same
-                           else "verify_closure_receipt.py differs from the verifier sealed in the receipt"))
+                           else "verify_closure_receipt.py is missing or differs from the verifier sealed in the "
+                                "receipt"))
 
     if evidence_path is None:
         checks.append(("evidence", False, "no evidence file supplied: signature alone does not prove closure"))
@@ -869,6 +942,11 @@ def main(argv=None) -> int:
                     help="exit with code 3 unless the verified status is CLOSED (fail closed)")
     args = ap.parse_args(argv)
 
+    if args.pack and (args.receipt or args.key or args.evidence):
+        # A pack is checked as one signed unit. Mixing its manifest with a
+        # receipt, key or evidence file from somewhere else would verify two
+        # different things and print one result.
+        ap.error("give either a pack folder or --receipt/--key/--evidence, not both")
     pack = Path(args.pack) if args.pack else None
     receipt = Path(args.receipt) if args.receipt else (pack and _find(pack, "receipt.jws"))
     key = Path(args.key) if args.key else (pack and _find(pack, "public_key.jwk"))

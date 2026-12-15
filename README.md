@@ -71,7 +71,7 @@ Every check prints `PASS` or `FAIL`. The last line is the verdict.
 
 Every pack carries its own `verify_closure_receipt.py`, which is handy when you're offline. But a verifier that arrives with the evidence it checks is grading its own homework: someone who forges a pack can also ship a verifier that passes it. Running the copy from this repository removes that loop.
 
-Then check the pack's copy is the same file. The receipt seals the SHA-256 of the verifier the drill used, in `x_act.verifier_sha256`, and the verifier compares it for you (the `bundled verifier` check). You can also compare by hand:
+Then check the pack's copy is a released verifier: its SHA-256 should appear in the table below. The receipt seals the SHA-256 of the verifier the drill used, in `x_act.verifier_sha256`, and the verifier compares it for you (the `bundled verifier` check). You can also compare by hand:
 
 ```bash
 sha256sum verify_closure_receipt.py PATH/TO/PACK/verify_closure_receipt.py   # macOS: shasum -a 256
@@ -82,6 +82,9 @@ Verifier versions in this repository:
 | Toolkit version | Receipt profile | Verifier SHA-256 |
 |---|---|---|
 | 0.2.4 | `act-closure-receipt/0.3` | `cc3c7db795fbf066a592f18aa1ca2ff762a5219f3626d9a051dfe254a996f758` |
+| 0.2.5 | `act-closure-receipt/0.3` | `c3645133fd0c9deb829e4beec03bae072cfebd507804959f3a72c3bd485dcb56` |
+
+The copy at the top of this repository is the newest. It checks packs from every toolkit version with the same receipt profile, with a few stricter rules (see [SPEC.md](SPEC.md)); the samples below were made by 0.2.4 and pass it.
 
 A pack made by another toolkit version may carry a different verifier. The verifier tells you when a receipt uses a profile it doesn't check; use the matching tagged version from this repository.
 
