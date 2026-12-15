@@ -1,0 +1,98 @@
+"""Check the sample packs with this repository's verifier.
+
+Standard library only (plus `cryptography`, which the verifier needs).
+Run from the repository root:
+
+    python tests/check_samples.py
+
+It checks that:
+  * the contained sample verifies as CLOSED and the leaky one as FAILED,
+  * --require-closed passes the first and rejects the second (exit 3),
+  * the verifier copy in each pack is byte-identical to the one here,
+  * a one-byte edit to a report, or to the evidence, makes verification fail,
+  * a wrong key id, engagement or epoch makes verification fail.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VERIFIER = ROOT / "verify_closure_receipt.py"
+DEMO_KID = "TXniEEsE5ekUs7kPHaOzbCKkmBOAxYZWoKf8DPl4xkw"
+SAMPLES = {
+    "contained": ("DEMO-CONTAINED", "demo-grant-contained", "CLOSED"),
+    "leaky": ("DEMO-LEAKY", "demo-grant-leaky", "FAILED"),
+}
+
+failures = []
+
+
+def run(pack: Path, kid=DEMO_KID, engagement=None, epoch=None, require_closed=False) -> tuple[int, str]:
+    cmd = [sys.executable, str(VERIFIER), str(pack), "--expect-kid", kid]
+    if engagement:
+        cmd += ["--expect-engagement", engagement]
+    if epoch:
+        cmd += ["--expect-epoch", epoch]
+    if require_closed:
+        cmd.append("--require-closed")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def expect(name: str, got: int, want: int, output: str, must_contain: str | None = None) -> None:
+    ok = got == want and (must_contain is None or must_contain in output)
+    print(f"[{'PASS' if ok else 'FAIL'}] {name} (exit {got}, expected {want})")
+    if not ok:
+        failures.append(name)
+        print(output)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+for folder, (engagement, epoch, status) in SAMPLES.items():
+    pack = ROOT / "samples" / folder
+    code, out = run(pack, engagement=engagement, epoch=epoch)
+    expect(f"{folder}: verifies as {status}", code, 0, out, f"Closure status: {status}")
+
+    code, out = run(pack, engagement=engagement, epoch=epoch, require_closed=True)
+    expect(f"{folder}: --require-closed", code, 0 if status == "CLOSED" else 3, out)
+
+    same = sha256(pack / "verify_closure_receipt.py") == sha256(VERIFIER)
+    print(f"[{'PASS' if same else 'FAIL'}] {folder}: bundled verifier matches this repository's copy")
+    if not same:
+        failures.append(f"{folder}: bundled verifier")
+
+    code, out = run(pack, kid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", engagement=engagement, epoch=epoch)
+    expect(f"{folder}: wrong key id is rejected", code, 2, out)
+    code, out = run(pack, engagement="SOMEONE-ELSE", epoch=epoch)
+    expect(f"{folder}: wrong engagement is rejected", code, 2, out)
+    code, out = run(pack, engagement=engagement, epoch="another-grant")
+    expect(f"{folder}: wrong epoch is rejected", code, 2, out)
+
+    for target, needle in (("report.md", None), ("evidence.jsonl", '"outcome": "denied"')):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / folder
+            shutil.copytree(pack, copy)
+            data = (copy / target).read_bytes()
+            if needle:
+                edited = data.replace(needle.encode(), b'"outcome": "accepted"', 1)
+            else:
+                edited = data.replace(b"CLOSED", b"CLOSEd", 1) if b"CLOSED" in data else data + b" "
+            assert edited != data
+            (copy / target).write_bytes(edited)
+            code, out = run(copy, engagement=engagement, epoch=epoch)
+            expect(f"{folder}: edited {target} is rejected", code, 2, out)
+
+print()
+if failures:
+    print(f"{len(failures)} check(s) failed: " + ", ".join(failures))
+    sys.exit(1)
+print("All sample checks passed.")

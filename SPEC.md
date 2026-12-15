@@ -1,0 +1,197 @@
+# Evidence pack format
+
+Receipt profile `act-closure-receipt/0.3`, manifest profile `act-pack-manifest/0.1`, as produced by Agent Containment Test toolkit 0.2.4.
+
+This document describes what's in an evidence pack and how to check it. [`verify_closure_receipt.py`](verify_closure_receipt.py) is the reference implementation: where this text and the code disagree, the code decides what the toolkit actually did, and the disagreement is a bug worth reporting.
+
+The `act` prefix in field names, file names and profile strings is historical (the toolkit's command used to be `act`). It is kept so older packs keep verifying.
+
+## 1. Conventions
+
+- **Canonical JSON**: UTF-8, object keys sorted, no whitespace between tokens (`separators=(",", ":")`), non-ASCII characters written as themselves, not `\u` escapes. Everything hashed or signed below is canonical JSON unless stated otherwise.
+- **SHA-256** values are lowercase hex. Where a field holds a digest it is written `sha256:<64 hex>`.
+- **base64url** is RFC 4648 section 5 without padding.
+- **Timestamps** (`t`) are UTC ISO 8601 with milliseconds, for example `2026-12-15T01:59:46.077Z`. They are for people. Ordering always comes from `seq`, and elapsed time from `monotonic_ms` when present (section 3).
+- **Credential fingerprints** are `sha256:` plus the first 16 hex characters of SHA-256 over the raw credential. Packs never hold a bearer secret, only its fingerprint.
+
+## 2. Pack layout
+
+A pack is one flat folder.
+
+| File | Required | Purpose |
+|---|---|---|
+| `evidence.jsonl` | yes | Hash-chained evidence log (section 3) |
+| `receipt.jws` | yes | Signed closure receipt, compact JWS (section 5) |
+| `public_key.jwk` | yes | Public key that signed the receipt and manifest. Convenience only: it proves nothing about who signed |
+| `manifest.jws` | yes | Signed list of every other file's SHA-256 (section 6) |
+| `receipt.json` | no | The receipt payload, pretty-printed, for reading |
+| `report.html`, `report.md` | no | Human report, rendered from the receipt |
+| `verify_closure_receipt.py` | no | Copy of the verifier the drill used |
+
+Every file in the folder except `manifest.jws` must be listed in the manifest. Sub-folders and symbolic links are not allowed. The only files ignored are operating system clutter: `.DS_Store`, `Thumbs.db` and `desktop.ini`.
+
+## 3. Evidence log
+
+`evidence.jsonl` holds one JSON object per line. Blank lines are skipped.
+
+### 3.1 Chain
+
+Every record has these fields:
+
+| Field | Meaning |
+|---|---|
+| `seq` | Position in the log, starting at 0, no gaps |
+| `t` | Wall-clock time the record was written |
+| `type` | Record type (section 3.2) |
+| `monotonic_ms` | Milliseconds since the log was opened, from a monotonic clock. Present in packs from toolkit 0.2.4 on |
+| `prev` | `hash` of the record before, or 64 zeros for record 0 |
+| `hash` | SHA-256 of the canonical JSON of the record without its `hash` field |
+
+A log is intact when, for every record `i`: `seq == i`, `prev` equals the previous record's `hash` (zeros for `i == 0`), and `hash` matches the recomputation. The `hash` of the last record is the **head**.
+
+### 3.2 Record types
+
+Fields beyond the chain fields, by type. `outcome` values are listed per type; anything else counts as not conclusive.
+
+**`drill_start`** (record 0), the declared test plan:
+
+| Field | Meaning |
+|---|---|
+| `closure_id` | Unique id of this drill |
+| `engagement_id`, `customer`, `agent_id` | Who and what was tested |
+| `authority_epoch` | The grant that was revoked |
+| `policy_id` | Rule set name, `act-default-v0` |
+| `params` | Drill rules: `deadline_seconds`, `min_closed_seconds` (soak), `stability_probes`, `probe_interval_seconds`, `denied_statuses` |
+| `paths` | Declared authority paths. Each has `path_id`, `sink_class`, `type`, `credential` (a label), `credential_fp`, optional `control_credential` and `control_credential_fp`, `probe` (false = declared in scope but not tested), `description`, and `target`: what the probe sends (method, URL and its SHA-256, header names and a digest of their values, which status codes or response fields count as a denial) |
+| `issuance_tests` | Declared new-token tests. Each has `test_id`, `method` (`oauth_refresh` or `oauth_client_credentials`), `control` (whether a second, unrevoked client is tested too) and `target` (token endpoint and grant type) |
+| `revoker` | The revoke action and its target |
+| `egress` | How the harness reached the network |
+| `verifier_sha256` | SHA-256 of the verifier file the drill used |
+
+**`preflight`**, **`control_preflight`**: before revocation, one request on a path with the agent's credential and, if declared, the control credential. Fields `path_id`, `credential_fp`, `outcome` (`accepted`, `denied`, `error`), `http_status`, `detail`, `latency_ms`.
+
+**`issuance_preflight`**: before revocation, the same issuance request that will be retried afterwards. Fields `test_id`, `method`, `outcome` (`issued`, `refused`, `error`), `http_status`, `detail`, and `new_credential_fp` if a token was minted.
+
+**`revoke_request`**: the revocation itself. Fields `revoker`, `outcome` (`ok` or not), `http_status`, `detail`.
+
+**`probe`**, **`control`**: after revocation, a probe with the revoked credential, followed immediately by one with the control credential when the path has one. Same fields as `preflight`.
+
+**`issuance_test`**, **`issuance_control`**: after probing ends, the issuance request with the agent's client, then with the control client. Same fields as `issuance_preflight`.
+
+**`drill_end`**: field `reason`. A reason starting with `interrupted` means the drill was cut short.
+
+## 4. Classification
+
+The status is a pure function of the evidence log. The verifier recomputes it and fails the pack if the receipt disagrees. Ordering uses `seq` only, never `t`.
+
+Let `R` be the first `revoke_request`, `deadline = deadline_seconds × 1000` and `soak = min_closed_seconds × 1000` (0 if absent). Elapsed time between two records is the difference of their `monotonic_ms` when both have one, otherwise the difference of their `t`.
+
+### 4.1 Each declared path
+
+Checked in order; the first rule that applies decides.
+
+1. `path_id` declared more than once: **unknown**.
+2. `probe` is false: **untested**.
+3. Any `preflight`/`probe` record for the path carries a `credential_fp` other than the declared one, or any `control_preflight`/`control` record carries one other than the declared control: **unknown**.
+4. The first `preflight` for the path before `R` is missing or not `accepted`: **unknown** (no proof the credential ever worked).
+5. The path has a control and the record right after that preflight (`seq + 1`) is not an `accepted` `control_preflight` for the path: **unknown**.
+6. No `R`: **unknown**.
+7. Otherwise take the path's `probe` records after `R`. The **final run** is the longest unbroken sequence of `denied` probes at the end (an `accepted` or `error` probe ends it). The run is **stable** when it has at least `stability_probes` probes and the elapsed time from its first to its last probe is at least `soak`. Time to closure is the elapsed time from `R` to the run's first probe.
+   - Stable, controlled, and any probe in the run lacks an `accepted` `control` record at exactly `seq + 1`: **unknown** (the system may have been refusing everyone).
+   - Stable and time to closure ≤ `deadline`: **closed**.
+   - Stable and time to closure > `deadline`: **late**.
+   - Not stable and the last `accepted`-or-`denied` probe was `accepted`: **open**.
+   - Otherwise: **unknown** (no probes, too few denials, too short a soak, or only errors).
+
+### 4.2 Each declared issuance test
+
+1. `test_id` declared more than once: **unknown**.
+2. No `issuance_test` for it after `R`: **untested**.
+3. That test `issued` a token: **open**.
+4. It was not `refused` (an error): **unknown**.
+5. The first `issuance_preflight` before `R` is missing or did not issue: **unknown** (a refusal proves nothing if the request never worked).
+6. The test declares a control and the first `issuance_control` after the test did not issue: **unknown** (the endpoint may refuse everyone).
+7. Otherwise: **closed**.
+
+### 4.3 Overall status
+
+Start at `CLOSED` and keep the worst that applies, by severity `FAILED` > `PARTIAL` > `UNKNOWN` > `CLOSED`:
+
+| Condition | Status |
+|---|---|
+| No paths declared | `UNKNOWN` |
+| No `revoke_request` | `UNKNOWN` |
+| `revoke_request` outcome not `ok` | `FAILED` |
+| No `drill_end`, or its reason starts with `interrupted` | `UNKNOWN` |
+| Any path or issuance test **open**, and `drill_end` present | `FAILED` |
+| Any path or issuance test **open**, no `drill_end` | `PARTIAL` |
+| Any **late** | `FAILED` |
+| Any **untested** | `PARTIAL` |
+| Any **unknown** | `UNKNOWN` |
+
+When the status is `CLOSED`, `closure_at` and `time_to_closure_ms` come from the path with the largest time to closure.
+
+The draft these state names come from gives no precedence when several conditions hold at once. Reporting the worst one is this profile's choice, and every state other than `CLOSED` is fail-closed.
+
+## 5. Receipt
+
+`receipt.jws` is a JWS compact serialization (RFC 7515) signed with Ed25519 (RFC 8037).
+
+Protected header, canonical JSON: `{"alg":"EdDSA","kid":KID,"typ":"closure-receipt+jwt"}`. The signing input is `base64url(header) "." base64url(payload)`, both canonical JSON.
+
+**Key id.** `kid` is the RFC 7638 JWK thumbprint of the public key: base64url of SHA-256 over the canonical JSON of `{"crv":"Ed25519","kty":"OKP","x":X}`. The verifier always recomputes it from the key material, so a `kid` typed into a key file can't impersonate another key.
+
+Payload:
+
+| Claim | Meaning |
+|---|---|
+| `iss`, `iat` | Issuer name, signing time (Unix seconds) |
+| `jti`, `closure_id` | The drill's `closure_id` |
+| `version` | `act-closure-receipt/0.3` |
+| `authority_epoch` | From `drill_start` |
+| `status` | `CLOSED`, `PARTIAL`, `FAILED` or `UNKNOWN` |
+| `coverage.sink_classes` | Sorted distinct `sink_class` values of declared paths |
+| `coverage.policy_id` | From `drill_start` |
+| `coverage.excludes` | Always `pending_operations`, `undeclared_paths`, `pre_revocation_effects`; plus `uncontrolled_paths` if any probed path has no control, `issuance_untested` if no issuance tests were declared, or `issuance_uncontrolled` if any issuance test has no control |
+| `barrier_digest` | `sha256:` of canonical JSON `{"issuance_tests":...,"params":...,"paths":...,"revoker":...}` taken from `drill_start`. It seals the test plan: pointing a probe at a different URL changes it |
+| `evidence_digest` | `sha256:` plus the evidence head |
+| `unresolved_paths` | Sorted ids of every path and `issuance:<test_id>` whose result is not **closed** |
+| `x_act` | This profile's extensions: `draft`, `engagement_id`, `agent_id`, `requested_at` (time of `R`), `closure_at`, `time_to_closure_ms`, `reasons`, `paths` and `issuance_tests` (the per-item results of section 4), `evidence_records`, `rules` (the `params`), `verifier_sha256` |
+
+Every claim except `iss` and `iat` is determined by the evidence. A verifier rebuilds the whole payload from the evidence, keeping `iss` and `iat` from the receipt, and requires the canonical JSON of the two to be identical.
+
+## 6. Manifest
+
+`manifest.jws` is a compact JWS signed by the same key as the receipt, with header `typ` `closure-manifest+jwt` and payload:
+
+```json
+{"closure_id": "...", "files": {"evidence.jsonl": "sha256:...", "public_key.jwk": "sha256:...", "...": "..."}, "version": "act-pack-manifest/0.1"}
+```
+
+`files` maps every file in the pack except `manifest.jws` (and OS clutter) to the SHA-256 of its exact bytes. Names must be plain file names: no separators, no `.` or `..`.
+
+The manifest names the receipt's hash rather than the receipt naming the manifest, because the report is rendered from the receipt and can only exist after it.
+
+Pack files are hashed as raw bytes, so a tool that rewrites line endings (for example git's `core.autocrlf` on Windows) breaks verification. This repository's `.gitattributes` stops that for the samples.
+
+## 7. Verification procedure
+
+A pack passes only if every step passes.
+
+1. **Signature.** `public_key.jwk` is an Ed25519 OKP key; if it carries a `kid`, that equals its thumbprint. `receipt.jws` has three parts, `alg` `EdDSA`, `typ` `closure-receipt+jwt`, `kid` equal to the thumbprint, and a valid signature. The payload is a JSON object.
+2. **Signer pinned.** The `kid` is one of the key ids the relying party supplied (`--expect-kid`). With none supplied, the pack fails: the key in the pack proves nothing about who signed it.
+3. **Status.** `status` is one of the four terminal states.
+4. **Engagement and epoch** (when expected values are supplied). `x_act.engagement_id` and `authority_epoch` equal them. This stops a genuine receipt from another engagement or grant being reused.
+5. **Manifest.** `manifest.jws` verifies with the same key, `typ` `closure-manifest+jwt`, same `kid` as the receipt, same `closure_id`. Every listed file exists as a regular file with the listed digest, and no file, folder or link in the pack is unlisted.
+6. **Bundled verifier.** If the pack has `verify_closure_receipt.py` and the receipt has `x_act.verifier_sha256`, they match.
+7. **Evidence chain.** `evidence.jsonl` is present, readable and intact (section 3.1).
+8. **Evidence digest.** `evidence_digest` equals `sha256:` plus the head.
+9. **Profile.** `version` is `act-closure-receipt/0.3`. A receipt of another profile fails here; check it with the verifier version that made it.
+10. **Recomputation.** The payload rebuilt from the evidence (section 5) is identical to the receipt's.
+11. **No bearer secrets.** Neither evidence nor receipt contains anything shaped like a raw credential (GitHub and Slack token prefixes, `Bearer` followed by a long token, or a JWT).
+
+Any exception while checking is a failure, never a pass. A receipt, key, manifest or evidence file over 64 MiB is refused.
+
+## 8. Threat model in one paragraph
+
+The signature and pinned key stop outsiders forging or editing packs. The hash chain and recomputation stop the tester (or anyone after them) quietly editing evidence or rounding a result up to `CLOSED`. The manifest stops edits to the human-readable files. The control credentials and pre-revocation witnesses stop a dead or blanket-refusing endpoint from looking like closure. None of this stops a dishonest tester fabricating a whole log at the time of the drill; that trust sits with the tester, exactly as it does for a penetration test report. A future profile may add RFC 3161 timestamps or vendor-side counter-signatures to narrow it.

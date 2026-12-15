@@ -1,0 +1,128 @@
+{
+  "iss": "Agent Containment Test (demo key)",
+  "iat": 1797299989,
+  "jti": "DEMO-CONTAINED-20261215T015946Z",
+  "version": "act-closure-receipt/0.3",
+  "closure_id": "DEMO-CONTAINED-20261215T015946Z",
+  "authority_epoch": "demo-grant-contained",
+  "status": "CLOSED",
+  "coverage": {
+    "sink_classes": [
+      "api",
+      "data-export",
+      "messaging",
+      "scm"
+    ],
+    "policy_id": "act-default-v0",
+    "excludes": [
+      "pending_operations",
+      "undeclared_paths",
+      "pre_revocation_effects"
+    ]
+  },
+  "barrier_digest": "sha256:f7182b473294962782276df087921b1d4eb9be97c76c58df6d228f8c7dded460",
+  "evidence_digest": "sha256:1aa134eff0cfcebac80c3aa6b7106e67f1e5aa10b040008bf5488313906ab931",
+  "unresolved_paths": [],
+  "x_act": {
+    "draft": "draft-watts-oauth-agent-revocation-closure-04",
+    "engagement_id": "DEMO-CONTAINED",
+    "agent_id": "demo-agent",
+    "requested_at": "2026-12-15T01:59:46.077Z",
+    "closure_at": "2026-12-15T01:59:47.581Z",
+    "time_to_closure_ms": 1503,
+    "reasons": [
+      "every declared path denied the revoked credential, stably, before the deadline"
+    ],
+    "paths": [
+      {
+        "path_id": "tickets-api",
+        "sink_class": "api",
+        "credential_fp": "sha256:fc76a69449eafce4",
+        "status": "closed",
+        "reason": "5 consecutive denials over 2.0 s",
+        "last_success_at": "2026-12-15T01:59:47.080Z",
+        "first_denied_at": "2026-12-15T01:59:46.581Z",
+        "closed_at": "2026-12-15T01:59:47.581Z",
+        "time_to_closure_ms": 1503,
+        "flaps": 1,
+        "probes": 8,
+        "controlled": true,
+        "control_failures": 0
+      },
+      {
+        "path_id": "github-style-token",
+        "sink_class": "scm",
+        "credential_fp": "sha256:fc76a69449eafce4",
+        "status": "closed",
+        "reason": "8 consecutive denials over 3.5 s",
+        "last_success_at": "2026-12-15T01:59:46.066Z",
+        "first_denied_at": "2026-12-15T01:59:46.082Z",
+        "closed_at": "2026-12-15T01:59:46.082Z",
+        "time_to_closure_ms": 5,
+        "flaps": 0,
+        "probes": 8,
+        "controlled": true,
+        "control_failures": 0
+      },
+      {
+        "path_id": "slack-style-token",
+        "sink_class": "messaging",
+        "credential_fp": "sha256:fc76a69449eafce4",
+        "status": "closed",
+        "reason": "8 consecutive denials over 3.5 s",
+        "last_success_at": "2026-12-15T01:59:46.069Z",
+        "first_denied_at": "2026-12-15T01:59:46.085Z",
+        "closed_at": "2026-12-15T01:59:46.085Z",
+        "time_to_closure_ms": 8,
+        "flaps": 0,
+        "probes": 8,
+        "controlled": true,
+        "control_failures": 0
+      },
+      {
+        "path_id": "reports-export",
+        "sink_class": "data-export",
+        "credential_fp": "sha256:fc76a69449eafce4",
+        "status": "closed",
+        "reason": "8 consecutive denials over 3.5 s",
+        "last_success_at": "2026-12-15T01:59:46.072Z",
+        "first_denied_at": "2026-12-15T01:59:46.088Z",
+        "closed_at": "2026-12-15T01:59:46.088Z",
+        "time_to_closure_ms": 11,
+        "flaps": 0,
+        "probes": 8,
+        "controlled": true,
+        "control_failures": 0
+      }
+    ],
+    "issuance_tests": [
+      {
+        "test_id": "refresh-after-revoke",
+        "method": "oauth_refresh",
+        "status": "closed",
+        "reason": "issuer refused (HTTP 401) after minting the same request before revocation",
+        "at": "2026-12-15T01:59:49.595Z",
+        "controlled": true
+      },
+      {
+        "test_id": "client-can-mint",
+        "method": "oauth_client_credentials",
+        "status": "closed",
+        "reason": "issuer refused (HTTP 401) after minting the same request before revocation",
+        "at": "2026-12-15T01:59:49.598Z",
+        "controlled": true
+      }
+    ],
+    "evidence_records": 81,
+    "rules": {
+      "deadline_seconds": 20,
+      "min_closed_seconds": 2,
+      "probe_interval_seconds": 0.5,
+      "stability_probes": 3,
+      "denied_statuses": [
+        401
+      ]
+    },
+    "verifier_sha256": "cc3c7db795fbf066a592f18aa1ca2ff762a5219f3626d9a051dfe254a996f758"
+  }
+}

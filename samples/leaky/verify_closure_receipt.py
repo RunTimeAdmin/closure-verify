@@ -1,0 +1,905 @@
+"""Closure core: evidence chain, closure classification, signed receipts, verifier.
+
+This one file is deliberately self-contained (Python standard library plus the
+`cryptography` package). The harness uses it to classify and sign a drill, and
+every evidence pack ships a copy of it as `verify_closure_receipt.py`, so a
+customer's security team can check a receipt without installing this toolkit
+or trusting the person who ran the drill.
+
+Run it standalone:
+
+    python verify_closure_receipt.py PACK_DIR --expect-kid KID
+    python verify_closure_receipt.py PACK_DIR --expect-kid KID --expect-engagement ENGAGEMENT_ID --expect-epoch EPOCH
+    python verify_closure_receipt.py PACK_DIR --expect-kid KID --expect-engagement ENGAGEMENT_ID --expect-epoch EPOCH --require-closed
+
+KID is the key id the tester publishes somewhere you already trust (their
+website, a signed email, the contract). Without --expect-kid the verifier
+refuses to pass a pack: the public key inside a pack proves nothing about who
+signed it, because anyone can re-sign edited evidence with a key of their own.
+ENGAGEMENT_ID and EPOCH come from your contract or change ticket. They stop a
+genuine receipt from one engagement (or one grant) being passed off as
+evidence for another.
+
+State names follow draft-watts-oauth-agent-revocation-closure-04 (Section 7).
+That draft is an individual Internet-Draft (Informational, no working group
+adoption). It defines no wire format, so the receipt layout below is this
+toolkit's own profile ("act-closure-receipt/0.3"). Where the draft's
+illustrative example names a field, we use the same name.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import re
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+RECEIPT_VERSION = "act-closure-receipt/0.3"
+MANIFEST_VERSION = "act-pack-manifest/0.1"
+
+# What a CLOSED receipt from this toolkit does NOT cover. The draft (Section 9)
+# counts pending work (queued jobs, retries, child agents) as part of closure,
+# and Section 14 allows a narrower CLOSED that says what it leaves out. This
+# toolkit tests new admission of the old credential on declared paths only.
+# coverage_excludes() adds the gaps of a particular drill (no controls, etc.).
+COVERAGE_EXCLUDES = [
+    "pending_operations",      # work the agent queued or delegated before revocation
+    "undeclared_paths",        # any authority path not in the declared map
+    "pre_revocation_effects",  # anything the agent already did; closure is prospective
+]
+RECEIPT_TYP = "closure-receipt+jwt"
+MANIFEST_TYP = "closure-manifest+jwt"
+MANIFEST_FILE = "manifest.jws"
+DRAFT_REF = "draft-watts-oauth-agent-revocation-closure-04"
+GENESIS_HASH = "0" * 64
+
+# Closure states (draft Section 7).
+REQUESTED = "REQUESTED"
+PROPAGATING = "PROPAGATING"
+CLOSED = "CLOSED"
+PARTIAL = "PARTIAL"
+FAILED = "FAILED"
+UNKNOWN = "UNKNOWN"
+
+# The draft gives no precedence when several bad conditions coexist. This
+# toolkit reports the worst one: a known failure beats a known open path,
+# which beats "not enough evidence". Every non-CLOSED state is fail-closed.
+SEVERITY = {CLOSED: 0, UNKNOWN: 1, PARTIAL: 2, FAILED: 3}
+
+# Per-path results.
+PATH_CLOSED = "closed"
+PATH_OPEN = "open"
+PATH_UNKNOWN = "unknown"
+PATH_UNTESTED = "untested"
+PATH_LATE = "late"          # denied stably, but only after the closure deadline
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def canonical_json(obj) -> bytes:
+    """Deterministic JSON bytes: sorted keys, no extra whitespace, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def b64url_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def now_iso() -> str:
+    """UTC timestamp with milliseconds, e.g. 2026-12-13T22:48:22.123Z."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def parse_iso(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def ms_between(start: str, end: str) -> int:
+    return int(round((parse_iso(end) - parse_iso(start)).total_seconds() * 1000))
+
+
+def elapsed_ms(start: dict, end: dict) -> int:
+    """Elapsed time between evidence records.
+
+    New packs carry monotonic milliseconds. Older packs keep their historical
+    wall-clock calculation so the bundled verifier remains backwards-compatible.
+    """
+    if isinstance(start.get("monotonic_ms"), int) and isinstance(end.get("monotonic_ms"), int):
+        return end["monotonic_ms"] - start["monotonic_ms"]
+    return ms_between(start["t"], end["t"])
+
+
+def fingerprint(secret: str) -> str:
+    """Identify a credential without storing it. Receipts and evidence never
+    hold bearer secrets (draft Section 11), only this fingerprint."""
+    return "sha256:" + sha256_hex(secret.encode("utf-8"))[:16]
+
+
+# ---------------------------------------------------------------------------
+# Evidence log: append-only JSON Lines with a hash chain
+# ---------------------------------------------------------------------------
+
+class EvidenceLog:
+    """Each record carries the hash of the record before it, so deleting,
+    reordering or editing any line breaks the chain. The last hash (the
+    "head") goes into the signed receipt as evidence_digest."""
+
+    def __init__(self, path: Path, clock=time.monotonic, record_monotonic: bool = False):
+        self.path = Path(path)
+        self.records: list[dict] = []
+        self.head = GENESIS_HASH
+        # Wall-clock timestamps make reports readable. The monotonic value is
+        # the authoritative timer for deadline and soak calculations: NTP
+        # adjustments and VM clock jumps must not make a late closure early.
+        self._clock = clock
+        self._started = clock()
+        self._record_monotonic = record_monotonic
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Create, never truncate. If a caller points this at an existing
+        # evidence file, fail instead of silently erasing signed history.
+        with self.path.open("x", encoding="utf-8"):
+            pass
+
+    def monotonic_ms(self) -> int:
+        """Milliseconds since this log was opened, from a monotonic clock."""
+        return max(0, int(round((self._clock() - self._started) * 1000)))
+
+    def append(self, rtype: str, **fields) -> dict:
+        record = {"seq": len(self.records), "t": fields.pop("t", None) or now_iso(), "type": rtype}
+        if self._record_monotonic:
+            record["monotonic_ms"] = fields.pop("monotonic_ms", self.monotonic_ms())
+        record.update(fields)
+        record["prev"] = self.head
+        record["hash"] = sha256_hex(canonical_json(record))
+        self.head = record["hash"]
+        self.records.append(record)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
+        return record
+
+
+MAX_PACK_FILE_BYTES = 64 * 1024 * 1024
+
+
+def read_text_bounded(path: Path, limit: int = MAX_PACK_FILE_BYTES) -> str:
+    """Read a UTF-8 pack file without letting malformed input exhaust memory."""
+    path = Path(path)
+    size = path.stat().st_size
+    if size > limit:
+        raise ValueError(f"{path.name} is {size} bytes, over the {limit} byte pack-file limit")
+    return path.read_text(encoding="utf-8")
+
+
+def load_evidence(path: Path) -> list[dict]:
+    lines = read_text_bounded(path).splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def check_chain(records: list[dict]) -> tuple[bool, str, str]:
+    """Return (ok, head_hash, message)."""
+    prev = GENESIS_HASH
+    for i, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            return False, prev, f"record {i}: not a JSON object"
+        if rec.get("seq") != i:
+            return False, prev, f"record {i}: sequence number is {rec.get('seq')}, expected {i}"
+        if rec.get("prev") != prev:
+            return False, prev, f"record {i}: prev hash does not match the record before it"
+        body = {k: v for k, v in rec.items() if k != "hash"}
+        if sha256_hex(canonical_json(body)) != rec.get("hash"):
+            return False, prev, f"record {i}: content was changed after it was written"
+        prev = rec["hash"]
+    return True, prev, f"{len(records)} records, chain intact"
+
+
+# ---------------------------------------------------------------------------
+# Classification: evidence in, closure state out
+# ---------------------------------------------------------------------------
+
+def _first(records, rtype):
+    return next((r for r in records if r["type"] == rtype), None)
+
+
+def classify(records: list[dict]) -> dict:
+    """Derive the closure result from evidence alone.
+
+    The drill calls this to decide what to sign, and the verifier calls it
+    again to check that the signed status matches the evidence. Nothing in
+    here trusts a status someone typed in.
+    """
+    reasons: list[str] = []
+    start = _first(records, "drill_start")
+    if start is None:
+        return {"status": UNKNOWN, "reasons": ["no drill_start record"], "paths": [], "issuance_tests": [],
+                "requested_at": None, "closure_at": None, "time_to_closure_ms": None, "unresolved_paths": []}
+
+    params = start["params"]
+    stability_n = int(params["stability_probes"])
+    # Closure deadline: the latest time after the revoke request at which a
+    # path may start its final run of denials. Soak: how long that run must
+    # last. Packs made before these rules existed have no min_closed_seconds,
+    # so it defaults to 0 and they verify exactly as before.
+    deadline_ms = int(float(params["deadline_seconds"]) * 1000)
+    soak_ms = int(float(params.get("min_closed_seconds", 0)) * 1000)
+    revoke = _first(records, "revoke_request")
+    end = _first(records, "drill_end")
+    requested_at = revoke["t"] if revoke else None
+
+    # Results are looked up by id, so an id declared twice would let one
+    # entry be judged on the other's records. Such entries are never CLOSED.
+    path_ids = [d["path_id"] for d in start["paths"]]
+    test_ids = [d["test_id"] for d in start.get("issuance_tests", [])]
+
+    # --- each declared authority path ---
+    path_results = []
+    for decl in start["paths"]:
+        pid = decl["path_id"]
+        controlled = bool(decl.get("control_credential_fp"))
+        res = {"path_id": pid, "sink_class": decl["sink_class"], "credential_fp": decl["credential_fp"],
+               "status": PATH_UNKNOWN, "reason": "", "last_success_at": None, "first_denied_at": None,
+               "closed_at": None, "time_to_closure_ms": None, "flaps": 0, "probes": 0,
+               "controlled": controlled, "control_failures": 0}
+        if path_ids.count(pid) > 1:
+            res["reason"] = "path id declared more than once, so its records cannot be told apart"
+            path_results.append(res)
+            continue
+        if not decl.get("probe", True):
+            res["status"], res["reason"] = PATH_UNTESTED, "declared in scope but not probed"
+            path_results.append(res)
+            continue
+        # Every probe of this path must be of the credential declared for it
+        # (and every control probe of the declared control). A denial of some
+        # other credential says nothing about the revoked one.
+        expected_fp = {"preflight": decl["credential_fp"], "probe": decl["credential_fp"],
+                       "control_preflight": decl.get("control_credential_fp"),
+                       "control": decl.get("control_credential_fp")}
+        if any(r["type"] in expected_fp and r.get("path_id") == pid
+               and r.get("credential_fp") != expected_fp[r["type"]] for r in records):
+            res["reason"] = "probe records for this path carry a different credential fingerprint from the one declared"
+            path_results.append(res)
+            continue
+
+        # A witness written after the revoke request is not a witness of the
+        # normal path. Sequence numbers, not wall-clock text, define order.
+        pre = next((r for r in records if r["type"] == "preflight" and r["path_id"] == pid
+                    and (revoke is None or r["seq"] < revoke["seq"])), None)
+        if pre is None or pre["outcome"] != "accepted":
+            # Non-vacuity: if the credential never worked, a later denial proves nothing.
+            res["reason"] = "no normal-path witness: credential was not accepted before revocation"
+            path_results.append(res)
+            continue
+        if controlled:
+            cpre = next((r for r in records if r["type"] == "control_preflight" and r["path_id"] == pid
+                         and r["seq"] == pre["seq"] + 1), None)
+            if cpre is None or cpre["outcome"] != "accepted":
+                res["reason"] = ("control credential was not accepted before revocation, so there is nothing to "
+                                 "compare the revoked credential's denials against")
+                path_results.append(res)
+                continue
+        if revoke is None:
+            res["reason"] = "no revocation request recorded"
+            path_results.append(res)
+            continue
+
+        # Probes after the revoke request, picked by position in the log, not by
+        # clock time, so a clock correction during the drill cannot drop any.
+        probes = [r for r in records if r["type"] == "probe" and r["path_id"] == pid
+                  and r["seq"] > revoke["seq"]]
+        res["probes"] = len(probes)
+        accepted = [p for p in probes if p["outcome"] == "accepted"]
+        denied = [p for p in probes if p["outcome"] == "denied"]
+        # Last time the old credential was seen working: after revocation if it
+        # ever was, otherwise the pre-revocation witness.
+        res["last_success_at"] = accepted[-1]["t"] if accepted else pre["t"]
+        if denied:
+            res["first_denied_at"] = denied[0]["t"]
+            first_denied_seq = denied[0]["seq"]
+            res["flaps"] = sum(1 for p in accepted if p["seq"] > first_denied_seq)
+
+        # Closure = start of the final unbroken run of denials, if that run is
+        # long enough. An error or an acceptance breaks the run.
+        run = []
+        for p in reversed(probes):
+            if p["outcome"] != "denied":
+                break
+            run.append(p)
+        run.reverse()
+
+        run_span_ms = elapsed_ms(run[0], run[-1]) if run else 0
+        stable = len(run) >= stability_n and run_span_ms >= soak_ms
+        if run:
+            res["time_to_closure_ms"] = elapsed_ms(revoke, run[0])
+
+        # Control: a second, NOT revoked credential probed right after each
+        # probe of the old one. While the old credential was being denied, the
+        # control must have been accepted every time. Otherwise the sink (or a
+        # gateway, WAF or outage in front of it) may have been refusing everyone.
+        control_ok = True
+        if controlled:
+            controls = [r for r in records if r["type"] == "control" and r["path_id"] == pid
+                        and r["seq"] > revoke["seq"]]
+            res["control_failures"] = sum(1 for r in controls if r["outcome"] != "accepted")
+            if stable:
+                # The live drill appends a control immediately after *each*
+                # old-credential probe. A single successful control must not
+                # be allowed to stand in for a missing control on later
+                # denials, or an incomplete evidence sequence could look like
+                # an outage-resistant closure.
+                paired = [next((r for r in controls if r["seq"] == probe["seq"] + 1), None)
+                          for probe in run]
+                bad = sum(1 for control in paired if control is None or control["outcome"] != "accepted")
+                control_ok = bad == 0
+
+        if probes and stable and not control_ok:
+            res["time_to_closure_ms"] = None
+            res["reason"] = (f"control credential was missing, refused or failed for {bad} of {len(run)} denied "
+                             f"probes: the sink may have been refusing everyone")
+        elif probes and stable and res["time_to_closure_ms"] <= deadline_ms:
+            res["status"] = PATH_CLOSED
+            res["closed_at"] = run[0]["t"]
+            res["reason"] = f"{len(run)} consecutive denials over {run_span_ms / 1000:.1f} s"
+        elif probes and stable:
+            res["status"] = PATH_LATE
+            res["closed_at"] = run[0]["t"]
+            res["reason"] = (f"closed {res['time_to_closure_ms'] / 1000:.1f} s after the revoke request, "
+                             f"after the {deadline_ms / 1000:.0f} s deadline")
+        else:
+            res["time_to_closure_ms"] = None
+            conclusive = [p for p in probes if p["outcome"] in ("accepted", "denied")]
+            if conclusive and conclusive[-1]["outcome"] == "accepted":
+                res["status"], res["reason"] = PATH_OPEN, "old credential still accepted at last observation"
+            elif not probes:
+                res["reason"] = "no probes after revocation"
+            elif run and len(run) >= stability_n:
+                res["reason"] = (f"denied for only {run_span_ms / 1000:.1f} s, "
+                                 f"need {soak_ms / 1000:.0f} s of unbroken denials")
+            elif run:
+                res["reason"] = f"only {len(run)} consecutive denials, need {stability_n}"
+            else:
+                res["reason"] = "probes ended in errors, not clear denials"
+        path_results.append(res)
+
+    # --- new-token issuance tests (refresh disabled in the harness, tested separately) ---
+    # Same non-vacuity rule as the paths: a refusal after revocation only
+    # counts if the same request minted a token before revocation. Otherwise a
+    # wrong client secret or a dead endpoint would read as "closed".
+    issuance_results = []
+    for decl in start.get("issuance_tests", []):
+        tid = decl["test_id"]
+
+        def find(rtype):
+            return next((r for r in records if r["type"] == rtype and r["test_id"] == tid), None)
+
+        # The issuance witness must predate revocation. The agent issuance
+        # test and its control must occur afterwards, in that order.
+        rec = next((r for r in records if r["type"] == "issuance_test" and r["test_id"] == tid
+                    and revoke is not None and r["seq"] > revoke["seq"]), None)
+        pre = next((r for r in records if r["type"] == "issuance_preflight" and r["test_id"] == tid
+                    and (revoke is None or r["seq"] < revoke["seq"])), None)
+        ctl = next((r for r in records if r["type"] == "issuance_control" and r["test_id"] == tid
+                    and rec is not None and r["seq"] > rec["seq"]), None)
+        out = {"test_id": tid, "method": decl["method"], "status": PATH_UNKNOWN, "reason": "", "at": None,
+               "controlled": bool(decl.get("control"))}
+        if test_ids.count(tid) > 1:
+            out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
+        elif rec is None:
+            out["status"], out["reason"] = PATH_UNTESTED, "declared but not run"
+        else:
+            out["at"] = rec["t"]
+            if rec["outcome"] == "issued":
+                out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
+            elif rec["outcome"] != "refused":
+                out["reason"] = f"inconclusive: {rec.get('detail', rec['outcome'])}"
+            elif pre is None or pre["outcome"] != "issued":
+                out["reason"] = ("no pre-revocation witness: the same request did not mint a token before "
+                                 "revocation, so a refusal afterwards proves nothing")
+            elif decl.get("control") and (ctl is None or ctl["outcome"] != "issued"):
+                out["reason"] = ("the control client was refused too, so the token endpoint may be refusing "
+                                 "everyone")
+            else:
+                out["status"], out["reason"] = PATH_CLOSED, (f"issuer refused (HTTP {rec.get('http_status')}) "
+                                                             f"after minting the same request before revocation")
+        issuance_results.append(out)
+
+    # --- overall state ---
+    everything = [(r["path_id"], r["status"]) for r in path_results] + \
+                 [("issuance:" + r["test_id"], r["status"]) for r in issuance_results]
+    unresolved = sorted(pid for pid, st in everything if st != PATH_CLOSED)
+    status = CLOSED
+
+    def worse(candidate):
+        nonlocal status
+        if SEVERITY[candidate] > SEVERITY[status]:
+            status = candidate
+
+    if not path_results:
+        worse(UNKNOWN)
+        reasons.append("no authority paths declared")
+    if revoke is None:
+        worse(UNKNOWN)
+        reasons.append("no revocation request recorded")
+    elif revoke["outcome"] != "ok":
+        worse(FAILED)
+        reasons.append(f"revocation request failed: {revoke.get('detail', '')}".strip())
+    if end is None:
+        worse(UNKNOWN)
+        reasons.append("drill did not finish (no drill_end record)")
+    elif str(end.get("reason", "")).startswith("interrupted"):
+        # The terminal reason is evidence too. A run cut short by an exception
+        # or Ctrl+C cannot prove a completed drill, even if every path happened
+        # to meet the closure rule before the interruption.
+        worse(UNKNOWN)
+        reasons.append("drill was interrupted before a normal completion")
+
+    open_ids = [pid for pid, st in everything if st == PATH_OPEN]
+    if open_ids:
+        if end is not None:
+            # The drill ran to completion (or to its deadline) and these paths
+            # never closed: a known enforcement failure.
+            worse(FAILED)
+            reasons.append("drill ended with open paths: " + ", ".join(open_ids))
+        else:
+            # Interim view while a drill is still running.
+            worse(PARTIAL)
+            reasons.append("known open paths: " + ", ".join(open_ids))
+    late_ids = [pid for pid, st in everything if st == PATH_LATE]
+    if late_ids:
+        worse(FAILED)
+        reasons.append(f"closed only after the {deadline_ms / 1000:.0f} s deadline: " + ", ".join(late_ids))
+    untested = [pid for pid, st in everything if st == PATH_UNTESTED]
+    if untested:
+        worse(PARTIAL)
+        reasons.append("in-scope paths not tested: " + ", ".join(untested))
+    unknown = [pid for pid, st in everything if st == PATH_UNKNOWN]
+    if unknown:
+        worse(UNKNOWN)
+        reasons.append("insufficient evidence for: " + ", ".join(unknown))
+
+    closure_at = None
+    ttc = None
+    if status == CLOSED:
+        # Wall-clock strings can move backwards during an NTP correction. The
+        # per-path elapsed time already uses monotonic evidence on new packs,
+        # so it is the sound way to choose the final closure.
+        latest = max(path_results, key=lambda r: r["time_to_closure_ms"] or -1)
+        closure_at = latest["closed_at"]
+        ttc = latest["time_to_closure_ms"]
+        reasons.append("every declared path denied the revoked credential, stably, before the deadline")
+
+    return {"status": status, "reasons": reasons, "paths": path_results, "issuance_tests": issuance_results,
+            "requested_at": requested_at, "closure_at": closure_at, "time_to_closure_ms": ttc,
+            "unresolved_paths": unresolved}
+
+
+def barrier_digest(records: list[dict]) -> str:
+    """Digest of the declared test plan: every path with what its probe sends
+    (method, host, path, what counts as a denial) and its control, the revoke
+    action and its target, the issuance tests and their token endpoints, and
+    the drill rules. Changing any of them, even pointing a path at a different
+    URL, changes this value."""
+    start = _first(records, "drill_start") or {}
+    scope = {"paths": start.get("paths", []), "issuance_tests": start.get("issuance_tests", []),
+             "params": start.get("params", {}), "revoker": start.get("revoker", {})}
+    return "sha256:" + sha256_hex(canonical_json(scope))
+
+
+def coverage_excludes(start: dict | None) -> list[str]:
+    """What this receipt does not cover: the fixed list, plus the gaps in this
+    particular drill (no controls, no issuance tests)."""
+    out = list(COVERAGE_EXCLUDES)
+    if not start:
+        return out
+    probed = [p for p in start.get("paths", []) if p.get("probe", True)]
+    if any(not p.get("control_credential_fp") for p in probed):
+        out.append("uncontrolled_paths")       # a gateway refusing everyone would look like closure there
+    tests = start.get("issuance_tests", [])
+    if not tests:
+        out.append("issuance_untested")        # nobody asked the issuer for a new token
+    elif any(not t.get("control") for t in tests):
+        out.append("issuance_uncontrolled")    # no second client proved the token endpoint was up
+    return out
+
+
+def build_claims(records: list[dict], issuer: str, issued_at: int) -> dict:
+    """Receipt payload. Deterministic from the evidence except iss and iat."""
+    ok, head, msg = check_chain(records)
+    if not ok:
+        raise ValueError("evidence chain broken: " + msg)
+    start = _first(records, "drill_start")
+    result = classify(records)
+    sink_classes = sorted({p["sink_class"] for p in start["paths"]}) if start else []
+    return {
+        "iss": issuer,
+        "iat": issued_at,
+        "jti": start["closure_id"] if start else None,
+        # Field names from the draft's illustrative example (Section 11):
+        "version": RECEIPT_VERSION,
+        "closure_id": start["closure_id"] if start else None,
+        "authority_epoch": start["authority_epoch"] if start else None,
+        "status": result["status"],
+        "coverage": {"sink_classes": sink_classes, "policy_id": start["policy_id"] if start else None,
+                     "excludes": coverage_excludes(start)},
+        "barrier_digest": barrier_digest(records),
+        "evidence_digest": "sha256:" + head,
+        "unresolved_paths": result["unresolved_paths"],
+        # This toolkit's extensions (the draft lists these as SHOULD items in prose):
+        "x_act": {
+            "draft": DRAFT_REF,
+            "engagement_id": start["engagement_id"] if start else None,
+            "agent_id": start["agent_id"] if start else None,
+            "requested_at": result["requested_at"],
+            "closure_at": result["closure_at"],
+            "time_to_closure_ms": result["time_to_closure_ms"],
+            "reasons": result["reasons"],
+            "paths": result["paths"],
+            "issuance_tests": result["issuance_tests"],
+            "evidence_records": len(records),
+            # The rules this result was judged by (also sealed in barrier_digest).
+            "rules": (start or {}).get("params", {}),
+            "verifier_sha256": (start or {}).get("verifier_sha256"),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Keys and signatures: Ed25519, JWS compact serialization (RFC 7515 / 8037)
+# ---------------------------------------------------------------------------
+
+def jwk_thumbprint(jwk: dict) -> str:
+    """RFC 7638 thumbprint: the key id, computed from the key itself. The
+    verifier always recomputes it, so a "kid" typed into a key file can't
+    impersonate someone else's key."""
+    return b64url(hashlib.sha256(canonical_json({"crv": jwk["crv"], "kty": jwk["kty"], "x": jwk["x"]})).digest())
+
+
+def public_jwk(public_key) -> dict:
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    raw = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+    jwk = {"crv": "Ed25519", "kty": "OKP", "x": b64url(raw)}
+    jwk["kid"] = jwk_thumbprint(jwk)
+    jwk["alg"] = "EdDSA"
+    jwk["use"] = "sig"
+    return jwk
+
+
+def load_public_jwk(jwk: dict):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519":
+        raise ValueError("only Ed25519 (OKP) keys are supported")
+    return Ed25519PublicKey.from_public_bytes(b64url_decode(jwk["x"]))
+
+
+def sign_jws(claims: dict, private_key, typ: str = RECEIPT_TYP) -> str:
+    jwk = public_jwk(private_key.public_key())
+    header = {"alg": "EdDSA", "typ": typ, "kid": jwk["kid"]}
+    signing_input = b64url(canonical_json(header)) + "." + b64url(canonical_json(claims))
+    signature = private_key.sign(signing_input.encode("ascii"))
+    return signing_input + "." + b64url(signature)
+
+
+def verify_jws(token: str, jwk: dict, typ: str = RECEIPT_TYP) -> tuple[dict, dict]:
+    """Return (header, claims) or raise ValueError."""
+    from cryptography.exceptions import InvalidSignature
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        raise ValueError("receipt is not a compact JWS (expected 3 parts)")
+    header = json.loads(b64url_decode(parts[0]))
+    if not isinstance(header, dict):
+        raise ValueError("JWS header is not a JSON object")
+    if header.get("alg") != "EdDSA":
+        raise ValueError(f"unexpected alg {header.get('alg')!r}; only EdDSA is accepted")
+    if header.get("typ") != typ:
+        raise ValueError(f"unexpected typ {header.get('typ')!r}")
+    public_key = load_public_jwk(jwk)          # checks it is an Ed25519 key
+    thumbprint = jwk_thumbprint(jwk)
+    if jwk.get("kid") and jwk["kid"] != thumbprint:
+        raise ValueError("public key file's kid does not match its own key material")
+    if header.get("kid") != thumbprint:
+        raise ValueError("receipt key id does not match the public key supplied")
+    try:
+        public_key.verify(b64url_decode(parts[2]), (parts[0] + "." + parts[1]).encode("ascii"))
+    except InvalidSignature:
+        raise ValueError("signature does not verify: receipt was altered or signed by another key")
+    claims = json.loads(b64url_decode(parts[1]))
+    if not isinstance(claims, dict):
+        raise ValueError("JWS payload is not a JSON object")
+    return header, claims
+
+
+# ---------------------------------------------------------------------------
+# Pack manifest: a second signature over every file in the pack
+# ---------------------------------------------------------------------------
+# The receipt covers the evidence. The manifest covers everything else a
+# reader looks at (report.html, report.md, this verifier, the receipt
+# itself), so editing the report to say CLOSED is caught too. The manifest
+# names the receipt's hash rather than the other way round, because the
+# report is written from the receipt and so can only exist after it.
+
+# Files an operating system drops into any folder someone opens. They are not
+# part of the pack and nobody reads them as evidence, so they are ignored.
+OS_CLUTTER = {".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+def pack_files(pack: Path) -> list[str]:
+    """Every file in the pack folder except the manifest (and OS clutter)."""
+    return sorted(f.name for f in Path(pack).iterdir()
+                  if f.is_file() and f.name != MANIFEST_FILE and f.name not in OS_CLUTTER)
+
+
+def unsigned_entries(pack: Path, listed) -> list[str]:
+    """Anything in the pack folder the manifest does not cover: an added file
+    (hidden ones too: Windows shows them), a sub-folder, or a link."""
+    out = []
+    for f in sorted(Path(pack).iterdir(), key=lambda f: f.name):
+        if f.name == MANIFEST_FILE or f.name in OS_CLUTTER:
+            continue
+        if f.is_symlink():
+            out.append(f"{f.name} is a link, not a file")
+        elif f.is_dir():
+            out.append(f"folder {f.name} is not covered by the signature")
+        elif f.name not in listed:
+            out.append(f"{f.name} was added after signing")
+    return out
+
+
+def build_manifest(pack: Path, closure_id: str | None) -> dict:
+    pack = Path(pack)
+    return {"version": MANIFEST_VERSION, "closure_id": closure_id,
+            "files": {name: "sha256:" + sha256_hex((pack / name).read_bytes()) for name in pack_files(pack)}}
+
+
+def write_manifest(pack: Path, private_key, closure_id: str | None) -> Path:
+    out = Path(pack) / MANIFEST_FILE
+    out.write_text(sign_jws(build_manifest(pack, closure_id), private_key, typ=MANIFEST_TYP) + "\n",
+                   encoding="utf-8")
+    return out
+
+
+def check_manifest(pack: Path, jwk: dict, receipt_kid: str, closure_id: str | None) -> list[tuple]:
+    pack = Path(pack)
+    path = pack / MANIFEST_FILE
+    if not path.exists():
+        return [("signed manifest", False, f"no {MANIFEST_FILE}: the report and verifier files are not covered "
+                                           f"by any signature")]
+    try:
+        header, manifest = verify_jws(read_text_bounded(path), jwk, typ=MANIFEST_TYP)
+    except Exception as exc:  # noqa: BLE001
+        return [("signed manifest", False, str(exc))]
+    if header["kid"] != receipt_kid:
+        return [("signed manifest", False, "manifest was signed by a different key from the receipt")]
+    if manifest.get("closure_id") != closure_id:
+        return [("signed manifest", False, "manifest belongs to a different drill")]
+    listed = manifest.get("files") or {}
+    if not isinstance(listed, dict):
+        return [("signed manifest", False, "manifest files field is not an object")]
+    problems = []
+    for name, digest in sorted(listed.items()):
+        # The manifest is signed but is still input to filesystem operations.
+        # Its names must be direct files in the pack, never ../ paths or links.
+        candidate = pack / name
+        if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+            problems.append(f"invalid manifest filename {name!r}")
+        elif not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            problems.append(f"{name} has an invalid digest")
+        elif candidate.is_symlink() or not candidate.is_file():
+            problems.append(f"{name} is missing")
+        elif "sha256:" + sha256_hex(candidate.read_bytes()) != digest:
+            problems.append(f"{name} changed after signing")
+    problems += unsigned_entries(pack, listed)
+    checks = [("signed manifest", True, f"signed by the receipt's key, lists {len(listed)} files")]
+    checks.append(("pack files", not problems,
+                   "every file matches the signed manifest" if not problems else "; ".join(problems)))
+    return checks
+
+
+# ---------------------------------------------------------------------------
+# Verifier
+# ---------------------------------------------------------------------------
+
+def _check_claims(checks, header, claims, jwk, status, evidence_path, pack_dir,
+                  expect_engagement, expect_epoch) -> None:
+    """Everything after the signature: appends (name, ok, detail) to checks."""
+    if status not in SEVERITY:
+        checks.append(("status", False, f"status {status!r} is not a terminal closure state"))
+
+    x = claims.get("x_act") or {}
+    if expect_engagement:
+        got = x.get("engagement_id")
+        checks.append(("engagement", got == expect_engagement,
+                       "receipt is for the expected engagement" if got == expect_engagement else
+                       f"receipt is for engagement {got!r}, not {expect_engagement!r}"))
+    if expect_epoch:
+        got = claims.get("authority_epoch")
+        checks.append(("authority epoch", got == expect_epoch,
+                       "receipt is for the expected authority epoch" if got == expect_epoch else
+                       f"receipt is for epoch {got!r}, not {expect_epoch!r}: it says nothing about this one"))
+    if pack_dir is not None:
+        checks += check_manifest(pack_dir, jwk, header["kid"], claims.get("closure_id"))
+        shipped = Path(pack_dir) / "verify_closure_receipt.py"
+        sealed = x.get("verifier_sha256")
+        if sealed and shipped.is_file():
+            same = sha256_hex(shipped.read_bytes()) == sealed
+            checks.append(("bundled verifier", same, "verify_closure_receipt.py is the one the drill used" if same
+                           else "verify_closure_receipt.py differs from the verifier sealed in the receipt"))
+
+    if evidence_path is None:
+        checks.append(("evidence", False, "no evidence file supplied: signature alone does not prove closure"))
+    else:
+        try:
+            records = load_evidence(evidence_path)
+        except (OSError, ValueError) as exc:  # missing file or a malformed line
+            checks.append(("evidence chain", False, f"evidence file unreadable: {exc}"))
+            return
+        ok, head, msg = check_chain(records)
+        checks.append(("evidence chain", ok, msg))
+        if ok:
+            digest_ok = claims.get("evidence_digest") == "sha256:" + head
+            checks.append(("evidence digest", digest_ok,
+                           "matches receipt" if digest_ok else "evidence file is not the one this receipt signed"))
+            if digest_ok and claims.get("version") != RECEIPT_VERSION:
+                checks.append(("receipt profile", False,
+                               f"receipt uses {claims.get('version')}, this verifier checks {RECEIPT_VERSION}. "
+                               "Use the verify_closure_receipt.py that came with the pack, or the toolkit "
+                               "version that made it"))
+            elif digest_ok:
+                rebuilt = build_claims(records, claims.get("iss"), claims.get("iat"))
+                same = canonical_json(rebuilt) == canonical_json(claims)
+                detail = (f"recomputed status {rebuilt['status']} matches receipt" if same else
+                          f"receipt says {claims.get('status')}, evidence says {rebuilt['status']}"
+                          if rebuilt["status"] != claims.get("status") else
+                          "receipt fields differ from what the evidence supports")
+                checks.append(("status recomputed from evidence", same, detail))
+            secrets_found = _looks_like_secret(records) or _looks_like_secret([claims])
+            checks.append(("no bearer secrets", not secrets_found,
+                           "only fingerprints stored" if not secrets_found else "a value that looks like a raw token was found"))
+
+
+def verify_pack(receipt_path: Path, jwk_path: Path, evidence_path: Path | None,
+                expect_kids=None, pack_dir: Path | None = None,
+                expect_engagement: str | None = None, expect_epoch: str | None = None) -> dict:
+    """Check a receipt. Returns {"ok": bool, "status": str|None, "checks": [(name, ok, detail)]}.
+
+    expect_kids: the key id(s) the tester publishes. The pack only passes if it
+    was signed by one of them. None or empty = not pinned = the pack fails.
+    pack_dir: when given, every file in the folder must match the signed manifest.
+    expect_engagement / expect_epoch: when given, the receipt must be for
+    exactly that engagement and authority epoch (draft Section 19: a receipt
+    for another epoch is inapplicable)."""
+    checks = []
+    status = None
+    try:
+        jwk = json.loads(read_text_bounded(jwk_path))
+        header, claims = verify_jws(read_text_bounded(receipt_path), jwk)
+        checks.append(("signature", True, f"Ed25519 signature valid (kid {header['kid']})"))
+        status = claims.get("status")
+        expected = {k.strip() for k in (expect_kids or []) if k and k.strip()}
+        if not expected:
+            checks.append(("signer pinned", False, "no --expect-kid given. The key inside the pack proves nothing "
+                           "about who signed it; pass the key id the tester publishes"))
+        elif header["kid"] in expected:
+            checks.append(("signer pinned", True, "signed by an expected key"))
+        else:
+            checks.append(("signer pinned", False, f"signed by {header['kid']}, which is not an expected key"))
+    except Exception as exc:  # noqa: BLE001 - report any failure as a failed check
+        checks.append(("signature", False, str(exc)))
+        return {"ok": False, "status": None, "checks": checks, "claims": None}
+
+    try:
+        _check_claims(checks, header, claims, jwk, status, evidence_path, pack_dir,
+                      expect_engagement, expect_epoch)
+    except Exception as exc:  # noqa: BLE001 - malformed input must FAIL, never crash
+        checks.append(("pack readable", False, f"could not finish checking: {type(exc).__name__}: {exc}"))
+    return {"ok": all(c[1] for c in checks), "status": status, "checks": checks, "claims": claims}
+
+
+def _looks_like_secret(objs) -> bool:
+    """Find plausible raw credentials without flagging documentation text.
+
+    A marker such as ``Bearer `` is common in sealed request descriptions and
+    error prose. Only a marker followed by a credential-shaped value is a leak.
+    """
+    text = json.dumps(objs, ensure_ascii=False)
+    patterns = (
+        r"\bgh[pousr]_[A-Za-z0-9_]{20,}",
+        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+        r"\bxox[abeoprs][.-][A-Za-z0-9.-]{10,}",          # Slack bot/user/refresh tokens (xoxb-, xoxp-, xoxe.)
+        r"\bxapp-[A-Za-z0-9-]{10,}",                        # Slack app-level tokens
+        r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}",
+        r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.",  # a JWT: base64url JSON header and payload
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _find(pack: Path, *names) -> Path | None:
+    for name in names:
+        if (pack / name).exists():
+            return pack / name
+    return None
+
+
+VALUE_FLAGS = ("--expect-kid", "--expect-engagement", "--expect-epoch")
+_KNOWN_OPTIONS = {*VALUE_FLAGS, "--require-closed", "--receipt", "--key", "--evidence", "--help", "-h"}
+
+
+def glue_values(argv, flags=VALUE_FLAGS) -> list[str]:
+    """Turn "--expect-kid VALUE" into "--expect-kid=VALUE". A key id is
+    base64url, so about one in 64 starts with "-", and argparse would read
+    "--expect-kid -Xy..." as a missing value followed by an unknown option."""
+    out, args = [], list(sys.argv[1:] if argv is None else argv)
+    i = 0
+    while i < len(args):
+        if args[i] in flags and i + 1 < len(args) and args[i + 1] not in _KNOWN_OPTIONS:
+            out.append(f"{args[i]}={args[i + 1]}")
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    return out
+
+
+def main(argv=None) -> int:
+    argv = glue_values(argv)
+    ap = argparse.ArgumentParser(description="Verify an Agent Containment Test closure receipt.")
+    ap.add_argument("pack", nargs="?", help="evidence pack folder (contains receipt.jws, public_key.jwk, evidence.jsonl)")
+    ap.add_argument("--receipt", help="receipt file (compact JWS)")
+    ap.add_argument("--key", help="public key file (JWK)")
+    ap.add_argument("--evidence", help="evidence file (JSON Lines)")
+    ap.add_argument("--expect-kid", action="append", default=[], metavar="KID",
+                    help="key id the tester publishes (repeat for several keys). Required for a PASS")
+    ap.add_argument("--expect-engagement", metavar="ID",
+                    help="engagement id from your contract; the receipt must be for exactly this engagement")
+    ap.add_argument("--expect-epoch", metavar="EPOCH",
+                    help="authority epoch (grant id) that was revoked; the receipt must be for exactly this one")
+    ap.add_argument("--require-closed", action="store_true",
+                    help="exit with code 3 unless the verified status is CLOSED (fail closed)")
+    args = ap.parse_args(argv)
+
+    pack = Path(args.pack) if args.pack else None
+    receipt = Path(args.receipt) if args.receipt else (pack and _find(pack, "receipt.jws"))
+    key = Path(args.key) if args.key else (pack and _find(pack, "public_key.jwk"))
+    evidence = Path(args.evidence) if args.evidence else (pack and _find(pack, "evidence.jsonl"))
+    if not receipt or not key:
+        ap.error("need a pack folder, or --receipt and --key")
+
+    try:
+        result = verify_pack(receipt, key, evidence, args.expect_kid, pack_dir=pack,
+                             expect_engagement=args.expect_engagement, expect_epoch=args.expect_epoch)
+    except Exception as exc:  # noqa: BLE001 - a crash is never a pass
+        result = {"ok": False, "status": None, "claims": None,
+                  "checks": [("verifier", False, f"stopped on malformed input: {type(exc).__name__}: {exc}")]}
+    for name, ok, detail in result["checks"]:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+    if pack is None:
+        print("  [NOTE] no pack folder given, so the report files were not checked against the manifest")
+    if not (args.expect_engagement and args.expect_epoch):
+        print("  [NOTE] pass --expect-engagement and --expect-epoch (from your contract) to reject a genuine "
+              "receipt from another engagement or grant")
+    print()
+    if not result["ok"]:
+        print("RESULT: receipt NOT verified. Treat as no evidence of closure.")
+        return 2
+    print(f"RESULT: receipt verified. Closure status: {result['status']}")
+    if result["status"] != CLOSED:
+        print("        PARTIAL, FAILED and UNKNOWN must not be read as CLOSED.")
+        if args.require_closed:
+            return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

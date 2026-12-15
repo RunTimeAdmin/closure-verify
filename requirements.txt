@@ -1,0 +1,3 @@
+# The verifier needs only the Python standard library and this package.
+# Older releases carry published security advisories.
+cryptography>=49

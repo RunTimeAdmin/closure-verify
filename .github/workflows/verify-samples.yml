@@ -1,0 +1,46 @@
+# Verifies the sample packs on Linux, macOS and Windows on every push and PR.
+# No third-party actions: the job checks out the exact commit with plain git
+# and uses the Python that ships on GitHub's runners, so nothing outside this
+# repository and PyPI's `cryptography` runs here.
+name: verify-samples
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out this commit
+        shell: bash
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q .
+          git fetch -q --depth 1 "$REPO" "$SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Install the verifier's one dependency
+        shell: bash
+        run: |
+          python3 -m venv .venv || python -m venv .venv
+          if [ -f .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          "$PY" --version
+          "$PY" -m pip install --quiet -r requirements.txt
+
+      - name: Verify the sample packs
+        shell: bash
+        run: '"$PY" tests/check_samples.py'

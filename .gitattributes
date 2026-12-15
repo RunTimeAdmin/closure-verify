@@ -1,0 +1,6 @@
+# Evidence packs are verified byte for byte. Never let git rewrite their line
+# endings (core.autocrlf on Windows would break every manifest digest).
+samples/** -text
+# Keep the verifier byte-identical to the copy inside each pack, so its
+# SHA-256 matches x_act.verifier_sha256 on every platform.
+verify_closure_receipt.py -text
