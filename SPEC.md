@@ -1,6 +1,6 @@
 # Evidence pack format
 
-Receipt profiles `act-closure-receipt/0.5` (Agent Containment Test toolkit 0.4.0), `act-closure-receipt/0.4` (toolkit 0.3.0) and `act-closure-receipt/0.3` (toolkit 0.2.4 and 0.2.5), manifest profile `act-pack-manifest/0.1`. The 0.2.5 verifier adds the stricter checks marked *(0.2.5)* below; every genuine 0.2.4 pack passes them. Rules marked *(0.4)* apply to profile 0.4 and 0.5 evidence, and rules marked *(0.5)* only to profile 0.5. The 0.4.0 verifier checks all three profiles, and a 0.3 or 0.4 pack gets exactly the receipt it got before.
+Receipt profiles `act-closure-receipt/0.5` (Agent Containment Test toolkit 0.4.0 and 0.4.1), `act-closure-receipt/0.4` (toolkit 0.3.0) and `act-closure-receipt/0.3` (toolkit 0.2.4 and 0.2.5), manifest profile `act-pack-manifest/0.1`. The 0.2.5 verifier adds the stricter checks marked *(0.2.5)* below; every genuine 0.2.4 pack passes them. Rules marked *(0.4)* apply to profile 0.4 and 0.5 evidence, and rules marked *(0.5)* only to profile 0.5. Rules marked *(0.4.1)* are new in the 0.4.1 verifier: they change the result only for a 0.5 drill that stopped before its revoke request, which the 0.4.0 verifier called `PARTIAL` and 0.4.1 calls `UNKNOWN`. The 0.4.x verifiers check all three profiles, and a 0.3 or 0.4 pack gets exactly the receipt it got before.
 
 Profile 0.4 adds **derived credentials**: tokens the agent's grant can mint, such as an RFC 8693 exchanged token or an API key the agent created. The drill mints one before revocation and probes it like any other path. It also asks the issuer for a new token again and again after revocation, instead of once.
 
@@ -96,6 +96,8 @@ Fields beyond the chain fields, by type. `outcome` values are listed per type; a
 
 **`pending_cleanup`** *(0.5)*: after probing, one per copy. Fields `pending_id`, `role`, `object_id`, `outcome` (`deleted` or `error`), `http_status`, `detail`. Not used in classification.
 
+**`token_cleanup`** *(0.4.1 toolkit, any 0.5 pack may have it)*: after probing, one per token the drill minted (seeds, issuance witnesses, tokens issued after revocation, rotated refresh tokens, the control client's tokens), as the drill revokes it. Fields `source` (such as `seed:<id>`, `issuance:<id>`, `issuance:<id> (after revocation)`, `issuance:<id> (control client)`), `credential_fp`, `method` (`rfc7009`, `http`, or null when the engagement gave no way to revoke it), `outcome` (`revoked`, `gone`, `error` or `skipped`), `http_status`, `detail`. Not used in classification: it comes after the measurements. An RFC 7009 server answers 200 for unknown tokens too, so `revoked` means the request was accepted.
+
 **`drill_end`**: field `reason`. A reason starting with `interrupted` means the drill was cut short.
 
 ## 4. Classification
@@ -141,12 +143,13 @@ Profile 0.4 *(0.4)*, where the issuer is asked many times, uses the same idea as
 
 1. `test_id` declared more than once: **unknown**.
 2. Any `issuance_test` for it after `R` `issued` a token: **open**.
-3. No `issuance_test` for it after `R`: **untested**.
-4. The first `issuance_preflight` before `R` is missing or did not issue: **unknown**.
-5. The **final run** is the unbroken sequence of `refused` attempts at the end. Empty (the last attempt was an error): **unknown**.
-6. The test declares a control and any attempt in the run lacks an `issuance_control` that issued at exactly `seq + 1`: **unknown**.
-7. The run has fewer than `stability_probes` attempts, or the elapsed time from its first to its last attempt is less than `soak`: **unknown**.
-8. Otherwise: **closed**.
+3. *(0.5, 0.4.1)* No `R` at all: **unknown** ("no revocation request recorded"). The drill stopped before the revoke, so it never got to ask.
+4. No `issuance_test` for it after `R`: **untested**.
+5. The first `issuance_preflight` before `R` is missing or did not issue: **unknown**.
+6. The **final run** is the unbroken sequence of `refused` attempts at the end. Empty (the last attempt was an error): **unknown**.
+7. The test declares a control and any attempt in the run lacks an `issuance_control` that issued at exactly `seq + 1`: **unknown**.
+8. The run has fewer than `stability_probes` attempts, or the elapsed time from its first to its last attempt is less than `soak`: **unknown**.
+9. Otherwise: **closed**.
 
 There is no deadline for issuance: a token minted at any point after `R` is open.
 
@@ -186,7 +189,7 @@ Start at `CLOSED` and keep the worst that applies, by severity `FAILED` > `PARTI
 | Any path, issuance test or *(0.5)* pending item **open**, and `drill_end` present | `FAILED` |
 | Any path, issuance test or *(0.5)* pending item **open**, no `drill_end` | `PARTIAL` |
 | Any **late** | `FAILED` |
-| Any **untested** | `PARTIAL` |
+| Any **untested** (*(0.5, 0.4.1)* only when there is an `R`: a drill that never revoked anything stays `UNKNOWN`) | `PARTIAL` |
 | Any **unknown** | `UNKNOWN` |
 
 When the status is `CLOSED`, `closure_at` and `time_to_closure_ms` come from the path (or *(0.5)* pending item) with the largest time to closure.

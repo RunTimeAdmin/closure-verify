@@ -480,7 +480,8 @@ def classify(records: list[dict]) -> dict:
         if profile == RECEIPT_VERSION_03:
             issuance_results.append(_issuance_03(decl, records, revoke, test_ids))
         else:
-            issuance_results.append(_issuance_soak(decl, records, revoke, test_ids, stability_n, soak_ms))
+            issuance_results.append(_issuance_soak(decl, records, revoke, test_ids, stability_n, soak_ms,
+                                                    no_revoke_is_unknown=profile == RECEIPT_VERSION))
 
     # --- pending work: scheduled jobs and webhooks (profile 0.5) ---
     pending_results = []
@@ -537,7 +538,10 @@ def classify(records: list[dict]) -> dict:
         reasons.append(f"closed only after the {deadline_ms / 1000:.0f} s deadline: " + ", ".join(late_ids))
     untested = [pid for pid, st in everything if st == PATH_UNTESTED]
     if untested:
-        worse(PARTIAL)
+        # From profile 0.5, a drill that never revoked anything is UNKNOWN as
+        # a whole: nothing was tested, so "some parts untested" says too little.
+        if revoke is not None or profile != RECEIPT_VERSION:
+            worse(PARTIAL)
         reasons.append("in-scope paths not tested: " + ", ".join(untested))
     unknown = [pid for pid, st in everything if st == PATH_UNKNOWN]
     if unknown:
@@ -609,7 +613,7 @@ def _issuance_03(decl: dict, records: list[dict], revoke: dict | None, test_ids:
 
 
 def _issuance_soak(decl: dict, records: list[dict], revoke: dict | None, test_ids: list,
-                   stability_n: int, soak_ms: int) -> dict:
+                   stability_n: int, soak_ms: int, no_revoke_is_unknown: bool = False) -> dict:
     """Profile 0.4: the issuer is asked again and again after revocation, each
     time followed straight away by the control client. It is closed when the
     final run of refusals is long enough and lasts the soak, the same rule as
@@ -619,6 +623,11 @@ def _issuance_soak(decl: dict, records: list[dict], revoke: dict | None, test_id
            "controlled": bool(decl.get("control")), "attempts": 0}
     if test_ids.count(tid) > 1:
         out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
+        return out
+    if revoke is None and no_revoke_is_unknown:
+        # Profile 0.5: a drill stopped before the revoke never got to ask.
+        # That is missing evidence (UNKNOWN), not a test left out (PARTIAL).
+        out["reason"] = "no revocation request recorded"
         return out
     tests = [r for r in records if r["type"] == "issuance_test" and r.get("test_id") == tid
              and revoke is not None and r["seq"] > revoke["seq"]]

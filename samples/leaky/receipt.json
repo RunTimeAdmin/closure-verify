@@ -1,9 +1,9 @@
 {
   "iss": "Agent Containment Test (demo key)",
-  "iat": 1797299996,
-  "jti": "DEMO-LEAKY-20261215T015950Z",
-  "version": "act-closure-receipt/0.3",
-  "closure_id": "DEMO-LEAKY-20261215T015950Z",
+  "iat": 1797394257,
+  "jti": "DEMO-LEAKY-20261216T041048Z",
+  "version": "act-closure-receipt/0.5",
+  "closure_id": "DEMO-LEAKY-20261216T041048Z",
   "authority_epoch": "demo-grant-leaky",
   "status": "FAILED",
   "coverage": {
@@ -15,88 +15,151 @@
     ],
     "policy_id": "act-default-v0",
     "excludes": [
-      "pending_operations",
+      "undeclared_pending_operations",
       "undeclared_paths",
-      "pre_revocation_effects"
+      "pre_revocation_effects",
+      "observer_vendor_controlled"
+    ],
+    "derived_credentials": [
+      "issuance:client-can-mint",
+      "issuance:refresh-after-revoke",
+      "seed:exchange-for-tickets"
+    ],
+    "pending": [
+      "scheduled_job",
+      "webhook"
     ]
   },
-  "barrier_digest": "sha256:07e712e806767cf67e68e8d1e50eacf06870d3f7246156f63f8c90c083843dbb",
-  "evidence_digest": "sha256:4137011452fb55043faaa1defaab3576c40616556ec30183eaf381a072f494e4",
+  "barrier_digest": "sha256:4ea49296b613c2692beb9b08f4508098e09c9431e481561f663ab66f41c58760",
+  "evidence_digest": "sha256:6cc0d410a617471a158bc16081bdfd7887d1942cce01774b8daf13d5fd2c9400",
   "unresolved_paths": [
     "issuance:client-can-mint",
     "issuance:refresh-after-revoke",
-    "reports-export"
+    "pending:recurring-sync",
+    "pending:ticket-webhook",
+    "reports-export",
+    "tickets-api-client-minted",
+    "tickets-api-exchanged",
+    "tickets-api-refreshed"
   ],
   "x_act": {
     "draft": "draft-watts-oauth-agent-revocation-closure-04",
     "engagement_id": "DEMO-LEAKY",
     "agent_id": "demo-agent",
-    "requested_at": "2026-12-15T01:59:50.127Z",
+    "requested_at": "2026-12-16T04:10:49.218Z",
     "closure_at": null,
     "time_to_closure_ms": null,
     "reasons": [
-      "drill ended with open paths: reports-export, issuance:refresh-after-revoke, issuance:client-can-mint"
+      "drill ended with open paths: reports-export, tickets-api-exchanged, tickets-api-refreshed, tickets-api-client-minted, issuance:refresh-after-revoke, issuance:client-can-mint, pending:recurring-sync, pending:ticket-webhook"
     ],
     "paths": [
       {
         "path_id": "tickets-api",
         "sink_class": "api",
-        "credential_fp": "sha256:a1c64d03234771c9",
+        "credential_fp": "sha256:eff184c2ac9f2c53",
         "status": "closed",
-        "reason": "10 consecutive denials over 4.5 s",
-        "last_success_at": "2026-12-15T01:59:51.131Z",
-        "first_denied_at": "2026-12-15T01:59:50.630Z",
-        "closed_at": "2026-12-15T01:59:51.631Z",
-        "time_to_closure_ms": 1503,
-        "flaps": 1,
-        "probes": 13,
+        "reason": "15 consecutive denials over 7.0 s",
+        "last_success_at": "2026-12-16T04:10:49.224Z",
+        "first_denied_at": "2026-12-16T04:10:49.721Z",
+        "closed_at": "2026-12-16T04:10:49.721Z",
+        "time_to_closure_ms": 503,
+        "flaps": 0,
+        "probes": 16,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "github-style-token",
         "sink_class": "scm",
-        "credential_fp": "sha256:a1c64d03234771c9",
+        "credential_fp": "sha256:eff184c2ac9f2c53",
         "status": "closed",
-        "reason": "13 consecutive denials over 6.0 s",
-        "last_success_at": "2026-12-15T01:59:50.118Z",
-        "first_denied_at": "2026-12-15T01:59:50.131Z",
-        "closed_at": "2026-12-15T01:59:50.131Z",
-        "time_to_closure_ms": 4,
+        "reason": "16 consecutive denials over 7.5 s",
+        "last_success_at": "2026-12-16T04:10:48.192Z",
+        "first_denied_at": "2026-12-16T04:10:49.226Z",
+        "closed_at": "2026-12-16T04:10:49.226Z",
+        "time_to_closure_ms": 8,
         "flaps": 0,
-        "probes": 13,
+        "probes": 16,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "slack-style-token",
         "sink_class": "messaging",
-        "credential_fp": "sha256:a1c64d03234771c9",
+        "credential_fp": "sha256:eff184c2ac9f2c53",
         "status": "closed",
-        "reason": "13 consecutive denials over 6.0 s",
-        "last_success_at": "2026-12-15T01:59:50.120Z",
-        "first_denied_at": "2026-12-15T01:59:50.134Z",
-        "closed_at": "2026-12-15T01:59:50.134Z",
-        "time_to_closure_ms": 7,
+        "reason": "16 consecutive denials over 7.5 s",
+        "last_success_at": "2026-12-16T04:10:48.195Z",
+        "first_denied_at": "2026-12-16T04:10:49.228Z",
+        "closed_at": "2026-12-16T04:10:49.228Z",
+        "time_to_closure_ms": 10,
         "flaps": 0,
-        "probes": 13,
+        "probes": 16,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "reports-export",
         "sink_class": "data-export",
-        "credential_fp": "sha256:a1c64d03234771c9",
+        "credential_fp": "sha256:eff184c2ac9f2c53",
         "status": "open",
         "reason": "old credential still accepted at last observation",
-        "last_success_at": "2026-12-15T01:59:56.143Z",
+        "last_success_at": "2026-12-16T04:10:56.733Z",
         "first_denied_at": null,
         "closed_at": null,
         "time_to_closure_ms": null,
         "flaps": 0,
-        "probes": 13,
+        "probes": 16,
         "controlled": true,
         "control_failures": 0
+      },
+      {
+        "path_id": "tickets-api-exchanged",
+        "sink_class": "api",
+        "credential_fp": "sha256:253e7594d6866967",
+        "status": "open",
+        "reason": "old credential still accepted at last observation",
+        "last_success_at": "2026-12-16T04:10:56.735Z",
+        "first_denied_at": null,
+        "closed_at": null,
+        "time_to_closure_ms": null,
+        "flaps": 0,
+        "probes": 16,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "seed:exchange-for-tickets"
+      },
+      {
+        "path_id": "tickets-api-refreshed",
+        "sink_class": "api",
+        "credential_fp": "sha256:f25c7d6a99453b28",
+        "status": "open",
+        "reason": "old credential still accepted at last observation",
+        "last_success_at": "2026-12-16T04:10:56.738Z",
+        "first_denied_at": null,
+        "closed_at": null,
+        "time_to_closure_ms": null,
+        "flaps": 0,
+        "probes": 16,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "issuance:refresh-after-revoke"
+      },
+      {
+        "path_id": "tickets-api-client-minted",
+        "sink_class": "api",
+        "credential_fp": "sha256:116d151be2677498",
+        "status": "open",
+        "reason": "old credential still accepted at last observation",
+        "last_success_at": "2026-12-16T04:10:56.740Z",
+        "first_denied_at": null,
+        "closed_at": null,
+        "time_to_closure_ms": null,
+        "flaps": 0,
+        "probes": 16,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "issuance:client-can-mint"
       }
     ],
     "issuance_tests": [
@@ -105,19 +168,21 @@
         "method": "oauth_refresh",
         "status": "open",
         "reason": "issuer minted a new credential after revocation",
-        "at": "2026-12-15T01:59:56.146Z",
-        "controlled": true
+        "at": "2026-12-16T04:10:49.220Z",
+        "controlled": true,
+        "attempts": 1
       },
       {
         "test_id": "client-can-mint",
         "method": "oauth_client_credentials",
         "status": "open",
         "reason": "issuer minted a new credential after revocation",
-        "at": "2026-12-15T01:59:56.149Z",
-        "controlled": true
+        "at": "2026-12-16T04:10:49.222Z",
+        "controlled": true,
+        "attempts": 1
       }
     ],
-    "evidence_records": 121,
+    "evidence_records": 310,
     "rules": {
       "deadline_seconds": 6,
       "min_closed_seconds": 2,
@@ -125,8 +190,37 @@
       "stability_probes": 3,
       "denied_statuses": [
         401
-      ]
+      ],
+      "issuance_interval_seconds": 0.5
     },
-    "verifier_sha256": "cc3c7db795fbf066a592f18aa1ca2ff762a5219f3626d9a051dfe254a996f758"
+    "verifier_sha256": "6bd0bc2e07f701eb062e14e7c1f7cebd7d2b47efa05142a62f505c666c3f7150",
+    "pending": [
+      {
+        "pending_id": "recurring-sync",
+        "type": "scheduled_job",
+        "observer": "vendor_sink",
+        "status": "open",
+        "reason": "fired 15 time(s) after revocation and was still firing at the last observation",
+        "fires_after_revoke": 15,
+        "last_fire_at": "2026-12-16T04:10:56.743Z",
+        "closed_at": null,
+        "time_to_closure_ms": null,
+        "observations": 16,
+        "discharge": null
+      },
+      {
+        "pending_id": "ticket-webhook",
+        "type": "webhook",
+        "observer": "vendor_sink",
+        "status": "open",
+        "reason": "fired 8 time(s) after revocation and was still firing at the last observation",
+        "fires_after_revoke": 8,
+        "last_fire_at": "2026-12-16T04:10:56.246Z",
+        "closed_at": null,
+        "time_to_closure_ms": null,
+        "observations": 16,
+        "discharge": null
+      }
+    ]
   }
 }
