@@ -23,7 +23,8 @@ evidence for another.
 State names follow draft-watts-oauth-agent-revocation-closure-04 (Section 7).
 That draft is an individual Internet-Draft (Informational, no working group
 adoption). It defines no wire format, so the receipt layout below is this
-toolkit's own profile ("act-closure-receipt/0.3"). Where the draft's
+toolkit's own profile ("act-closure-receipt/0.4"; this verifier also checks
+"act-closure-receipt/0.3" packs from toolkit 0.2.x). Where the draft's
 illustrative example names a field, we use the same name.
 """
 
@@ -39,7 +40,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-RECEIPT_VERSION = "act-closure-receipt/0.3"
+RECEIPT_VERSION = "act-closure-receipt/0.4"
+# Profiles this verifier can recompute. A pack says which one it was made
+# under in drill_start["profile"]; packs from before 0.4 have no such field
+# and are 0.3. Each profile keeps its own rules, so an old pack recomputes
+# byte for byte as it was signed.
+RECEIPT_VERSION_03 = "act-closure-receipt/0.3"
+SUPPORTED_VERSIONS = (RECEIPT_VERSION_03, RECEIPT_VERSION)
 MANIFEST_VERSION = "act-pack-manifest/0.1"
 
 # What a CLOSED receipt from this toolkit does NOT cover. The draft (Section 9)
@@ -48,7 +55,7 @@ MANIFEST_VERSION = "act-pack-manifest/0.1"
 # toolkit tests new admission of the old credential on declared paths only.
 # coverage_excludes() adds the gaps of a particular drill (no controls, etc.).
 COVERAGE_EXCLUDES = [
-    "pending_operations",      # work the agent queued or delegated before revocation
+    "pending_operations",      # work the agent queued or scheduled before revocation
     "undeclared_paths",        # any authority path not in the declared map
     "pre_revocation_effects",  # anything the agent already did; closure is prospective
 ]
@@ -232,11 +239,31 @@ def _first(records, rtype):
     return next((r for r in records if r["type"] == rtype), None)
 
 
+def profile_of(start: dict | None) -> str:
+    """The receipt profile a pack was made under. Packs from before 0.4 do
+    not say, and are 0.3."""
+    if not start:
+        return RECEIPT_VERSION
+    return start.get("profile", RECEIPT_VERSION_03)
+
+
+def _is_derived(decl: dict) -> bool:
+    return "derived_from" in decl
+
+
 def _lifecycle_problem(records: list[dict]) -> str | None:
     """Why this evidence cannot come from a normal drill, or None."""
     counts = {t: sum(1 for r in records if r.get("type") == t) for t in ("drill_start", "revoke_request", "drill_end")}
     if records[0].get("type") != "drill_start" or counts["drill_start"] != 1:
         return "evidence must start with exactly one drill_start record"
+    profile = profile_of(records[0])
+    if profile not in SUPPORTED_VERSIONS:
+        return f"evidence declares receipt profile {profile!r}, which this verifier does not know"
+    if profile == RECEIPT_VERSION_03 and ("seeds" in records[0]
+                                         or any(_is_derived(p) for p in records[0].get("paths") or [])):
+        # Derived credentials only exist from profile 0.4 on. Old rules would
+        # judge them as ordinary paths, so such evidence is refused outright.
+        return "evidence labelled profile 0.3 declares derived credentials, which 0.3 does not define"
     if counts["revoke_request"] > 1:
         return "evidence holds more than one revoke_request record"
     if counts["drill_end"] > 1 or (counts["drill_end"] == 1 and records[-1].get("type") != "drill_end"):
@@ -292,6 +319,8 @@ def classify(records: list[dict]) -> dict:
     # entry be judged on the other's records. Such entries are never CLOSED.
     path_ids = [d["path_id"] for d in start["paths"]]
     test_ids = [d["test_id"] for d in start.get("issuance_tests", [])]
+    seed_ids = [d.get("seed_id") for d in start.get("seeds", [])]
+    profile = profile_of(start)
 
     # --- each declared authority path ---
     path_results = []
@@ -310,10 +339,24 @@ def classify(records: list[dict]) -> dict:
             res["status"], res["reason"] = PATH_UNTESTED, "declared in scope but not probed"
             path_results.append(res)
             continue
+        credential_fp = decl["credential_fp"]
+        if _is_derived(decl):
+            # A derived credential (an exchanged token, a key the agent made,
+            # the token the issuance witness minted) is only known once it is
+            # minted, before revocation. Its fingerprint comes from that
+            # record, and every probe of the path must carry it.
+            res["derived_from"] = decl["derived_from"]
+            credential_fp = _minted_fp(records, decl["derived_from"], revoke, seed_ids, test_ids)
+            res["credential_fp"] = credential_fp
+            if credential_fp is None:
+                res["reason"] = ("derived credential was not minted before revocation (or its source is declared "
+                                 "more than once), so there is nothing to probe")
+                path_results.append(res)
+                continue
         # Every probe of this path must be of the credential declared for it
         # (and every control probe of the declared control). A denial of some
         # other credential says nothing about the revoked one.
-        expected_fp = {"preflight": decl["credential_fp"], "probe": decl["credential_fp"],
+        expected_fp = {"preflight": credential_fp, "probe": credential_fp,
                        "control_preflight": decl.get("control_credential_fp"),
                        "control": decl.get("control_credential_fp")}
         if any(r["type"] in expected_fp and r.get("path_id") == pid
@@ -428,48 +471,10 @@ def classify(records: list[dict]) -> dict:
     # wrong client secret or a dead endpoint would read as "closed".
     issuance_results = []
     for decl in start.get("issuance_tests", []):
-        tid = decl["test_id"]
-        # The issuance witness must predate revocation. The agent issuance
-        # test must come afterwards, and its control straight after it (the
-        # drill writes them back to back, as it does for path controls).
-        tests = [r for r in records if r["type"] == "issuance_test" and r.get("test_id") == tid
-                 and revoke is not None and r["seq"] > revoke["seq"]]
-        rec = tests[0] if tests else None
-        pre = next((r for r in records if r["type"] == "issuance_preflight" and r.get("test_id") == tid
-                    and (revoke is None or r["seq"] < revoke["seq"])), None)
-        ctl = next((r for r in records if r["type"] == "issuance_control" and r.get("test_id") == tid
-                    and rec is not None and r["seq"] == rec["seq"] + 1), None)
-        out = {"test_id": tid, "method": decl["method"], "status": PATH_UNKNOWN, "reason": "", "at": None,
-               "controlled": bool(decl.get("control"))}
-        minted = next((r for r in tests if r.get("outcome") == "issued"), None)
-        if test_ids.count(tid) > 1:
-            out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
-        elif minted is not None:
-            # Any token minted after revocation is an open path, whichever
-            # attempt it came from.
-            out["at"] = minted["t"]
-            out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
-        elif len(tests) > 1:
-            out["at"] = rec["t"]
-            out["reason"] = "more than one post-revocation issuance attempt recorded; a drill makes exactly one"
-        elif rec is None:
-            out["status"], out["reason"] = PATH_UNTESTED, "declared but not run"
+        if profile == RECEIPT_VERSION_03:
+            issuance_results.append(_issuance_03(decl, records, revoke, test_ids))
         else:
-            out["at"] = rec["t"]
-            if rec["outcome"] == "issued":
-                out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
-            elif rec["outcome"] != "refused":
-                out["reason"] = f"inconclusive: {rec.get('detail', rec['outcome'])}"
-            elif pre is None or pre["outcome"] != "issued":
-                out["reason"] = ("no pre-revocation witness: the same request did not mint a token before "
-                                 "revocation, so a refusal afterwards proves nothing")
-            elif decl.get("control") and (ctl is None or ctl["outcome"] != "issued"):
-                out["reason"] = ("the control client was refused too, so the token endpoint may be refusing "
-                                 "everyone")
-            else:
-                out["status"], out["reason"] = PATH_CLOSED, (f"issuer refused (HTTP {rec.get('http_status')}) "
-                                                             f"after minting the same request before revocation")
-        issuance_results.append(out)
+            issuance_results.append(_issuance_soak(decl, records, revoke, test_ids, stability_n, soak_ms))
 
     # --- overall state ---
     everything = [(r["path_id"], r["status"]) for r in path_results] + \
@@ -541,6 +546,132 @@ def classify(records: list[dict]) -> dict:
             "unresolved_paths": unresolved}
 
 
+def _issuance_03(decl: dict, records: list[dict], revoke: dict | None, test_ids: list) -> dict:
+    """Profile 0.3: exactly one issuance attempt after revocation."""
+    tid = decl["test_id"]
+    # The issuance witness must predate revocation. The agent issuance
+    # test must come afterwards, and its control straight after it (the
+    # drill writes them back to back, as it does for path controls).
+    tests = [r for r in records if r["type"] == "issuance_test" and r.get("test_id") == tid
+             and revoke is not None and r["seq"] > revoke["seq"]]
+    rec = tests[0] if tests else None
+    pre = next((r for r in records if r["type"] == "issuance_preflight" and r.get("test_id") == tid
+                and (revoke is None or r["seq"] < revoke["seq"])), None)
+    ctl = next((r for r in records if r["type"] == "issuance_control" and r.get("test_id") == tid
+                and rec is not None and r["seq"] == rec["seq"] + 1), None)
+    out = {"test_id": tid, "method": decl["method"], "status": PATH_UNKNOWN, "reason": "", "at": None,
+           "controlled": bool(decl.get("control"))}
+    minted = next((r for r in tests if r.get("outcome") == "issued"), None)
+    if test_ids.count(tid) > 1:
+        out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
+    elif minted is not None:
+        # Any token minted after revocation is an open path, whichever
+        # attempt it came from.
+        out["at"] = minted["t"]
+        out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
+    elif len(tests) > 1:
+        out["at"] = rec["t"]
+        out["reason"] = "more than one post-revocation issuance attempt recorded; a drill makes exactly one"
+    elif rec is None:
+        out["status"], out["reason"] = PATH_UNTESTED, "declared but not run"
+    else:
+        out["at"] = rec["t"]
+        if rec["outcome"] == "issued":
+            out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
+        elif rec["outcome"] != "refused":
+            out["reason"] = f"inconclusive: {rec.get('detail', rec['outcome'])}"
+        elif pre is None or pre["outcome"] != "issued":
+            out["reason"] = ("no pre-revocation witness: the same request did not mint a token before "
+                             "revocation, so a refusal afterwards proves nothing")
+        elif decl.get("control") and (ctl is None or ctl["outcome"] != "issued"):
+            out["reason"] = ("the control client was refused too, so the token endpoint may be refusing "
+                             "everyone")
+        else:
+            out["status"], out["reason"] = PATH_CLOSED, (f"issuer refused (HTTP {rec.get('http_status')}) "
+                                                         f"after minting the same request before revocation")
+    return out
+
+
+def _issuance_soak(decl: dict, records: list[dict], revoke: dict | None, test_ids: list,
+                   stability_n: int, soak_ms: int) -> dict:
+    """Profile 0.4: the issuer is asked again and again after revocation, each
+    time followed straight away by the control client. It is closed when the
+    final run of refusals is long enough and lasts the soak, the same rule as
+    a path. Any token minted after revocation is open."""
+    tid = decl["test_id"]
+    out = {"test_id": tid, "method": decl["method"], "status": PATH_UNKNOWN, "reason": "", "at": None,
+           "controlled": bool(decl.get("control")), "attempts": 0}
+    if test_ids.count(tid) > 1:
+        out["reason"] = "issuance test id declared more than once, so its results cannot be told apart"
+        return out
+    tests = [r for r in records if r["type"] == "issuance_test" and r.get("test_id") == tid
+             and revoke is not None and r["seq"] > revoke["seq"]]
+    out["attempts"] = len(tests)
+    minted = next((r for r in tests if r.get("outcome") == "issued"), None)
+    if minted is not None:
+        out["at"] = minted["t"]
+        out["status"], out["reason"] = PATH_OPEN, "issuer minted a new credential after revocation"
+        return out
+    if not tests:
+        out["status"], out["reason"] = PATH_UNTESTED, "declared but not run"
+        return out
+    out["at"] = tests[-1]["t"]
+    pre = next((r for r in records if r["type"] == "issuance_preflight" and r.get("test_id") == tid
+                and (revoke is None or r["seq"] < revoke["seq"])), None)
+    if pre is None or pre.get("outcome") != "issued":
+        out["reason"] = ("no pre-revocation witness: the same request did not mint a token before "
+                         "revocation, so a refusal afterwards proves nothing")
+        return out
+    run = []
+    for r in reversed(tests):
+        if r.get("outcome") != "refused":
+            break
+        run.append(r)
+    run.reverse()
+    if not run:
+        out["reason"] = f"inconclusive: last attempt was {tests[-1].get('detail', tests[-1].get('outcome'))}"
+        return out
+    if decl.get("control"):
+        controls = {r["seq"]: r for r in records if r["type"] == "issuance_control" and r.get("test_id") == tid}
+        bad = sum(1 for r in run if (controls.get(r["seq"] + 1) or {}).get("outcome") != "issued")
+        if bad:
+            out["reason"] = (f"the control client was not issued a token after {bad} of {len(run)} refusals, so "
+                             f"the token endpoint may be refusing everyone")
+            return out
+    span_ms = elapsed_ms(run[0], run[-1])
+    if len(run) < stability_n:
+        out["reason"] = f"only {len(run)} refusals in a row, need {stability_n}"
+    elif span_ms < soak_ms:
+        out["reason"] = f"refused for only {span_ms / 1000:.1f} s, need {soak_ms / 1000:.0f} s of unbroken refusals"
+    else:
+        out["status"] = PATH_CLOSED
+        out["reason"] = (f"{len(run)} refusals in a row over {span_ms / 1000:.1f} s, after minting the same "
+                         f"request before revocation")
+    return out
+
+
+def _minted_fp(records: list[dict], source, revoke: dict | None, seed_ids: list, test_ids: list) -> str | None:
+    """Fingerprint of a derived credential, from the record that minted it
+    before revocation: a seed ("seed:<id>") or an issuance witness
+    ("issuance:<id>"). None when it was not minted, or the source is
+    ambiguous."""
+    if not isinstance(source, str):
+        return None
+    kind, _, ident = source.partition(":")
+    if kind == "seed" and seed_ids.count(ident) == 1:
+        rtype, key, ok = "seed", "seed_id", "created"
+    elif kind == "issuance" and test_ids.count(ident) == 1:
+        rtype, key, ok = "issuance_preflight", "test_id", "issued"
+    else:
+        return None
+    rec = next((r for r in records if r["type"] == rtype and r.get(key) == ident
+                and (revoke is None or r["seq"] < revoke["seq"])), None)
+    fp = (rec or {}).get("new_credential_fp")
+    if rec is None or rec.get("outcome") != ok or not isinstance(fp, str) or not re.fullmatch(r"sha256:[0-9a-f]{16}", fp):
+        return None
+    return fp
+
+
 def barrier_digest(records: list[dict]) -> str:
     """Digest of the declared test plan: every path with what its probe sends
     (method, host, path, what counts as a denial) and its control, the revoke
@@ -550,6 +681,10 @@ def barrier_digest(records: list[dict]) -> str:
     start = _first(records, "drill_start") or {}
     scope = {"paths": start.get("paths", []), "issuance_tests": start.get("issuance_tests", []),
              "params": start.get("params", {}), "revoker": start.get("revoker", {})}
+    if profile_of(start) != RECEIPT_VERSION_03:
+        # From 0.4 the seeds (how each derived credential is minted) are part
+        # of the plan too. 0.3 packs keep their original digest.
+        scope["seeds"] = start.get("seeds", [])
     return "sha256:" + sha256_hex(canonical_json(scope))
 
 
@@ -567,6 +702,14 @@ def coverage_excludes(start: dict | None) -> list[str]:
         out.append("issuance_untested")        # nobody asked the issuer for a new token
     elif any(not t.get("control") for t in tests):
         out.append("issuance_uncontrolled")    # no second client proved the token endpoint was up
+    if profile_of(start) != RECEIPT_VERSION_03:
+        probed = {p.get("derived_from") for p in start.get("paths", []) if p.get("probe", True)}
+        minters = [f"seed:{s.get('seed_id')}" for s in start.get("seeds", [])] + \
+                  [f"issuance:{t.get('test_id')}" for t in tests]
+        if any(m not in probed for m in minters):
+            # A seed or issuance witness minted a token that no path probes:
+            # it may still work after revocation and this receipt can't say.
+            out.append("derived_credentials_unprobed")
     return out
 
 
@@ -578,17 +721,23 @@ def build_claims(records: list[dict], issuer: str, issued_at: int) -> dict:
     start = _first(records, "drill_start")
     result = classify(records)
     sink_classes = sorted({p["sink_class"] for p in start["paths"]}) if start else []
+    profile = profile_of(start)
+    coverage = {"sink_classes": sink_classes, "policy_id": start["policy_id"] if start else None,
+                "excludes": coverage_excludes(start)}
+    if profile != RECEIPT_VERSION_03:
+        # Which derived credentials (seed:<id>, issuance:<id>) this drill probed.
+        coverage["derived_credentials"] = sorted({p["derived_from"] for p in (start or {}).get("paths", [])
+                                                  if _is_derived(p) and p.get("probe", True)})
     return {
         "iss": issuer,
         "iat": issued_at,
         "jti": start["closure_id"] if start else None,
         # Field names from the draft's illustrative example (Section 11):
-        "version": RECEIPT_VERSION,
+        "version": profile,
         "closure_id": start["closure_id"] if start else None,
         "authority_epoch": start["authority_epoch"] if start else None,
         "status": result["status"],
-        "coverage": {"sink_classes": sink_classes, "policy_id": start["policy_id"] if start else None,
-                     "excludes": coverage_excludes(start)},
+        "coverage": coverage,
         "barrier_digest": barrier_digest(records),
         "evidence_digest": "sha256:" + head,
         "unresolved_paths": result["unresolved_paths"],
@@ -824,11 +973,11 @@ def _check_claims(checks, header, claims, jwk, status, evidence_path, pack_dir,
             digest_ok = claims.get("evidence_digest") == "sha256:" + head
             checks.append(("evidence digest", digest_ok,
                            "matches receipt" if digest_ok else "evidence file is not the one this receipt signed"))
-            if digest_ok and claims.get("version") != RECEIPT_VERSION:
+            if digest_ok and claims.get("version") not in SUPPORTED_VERSIONS:
                 checks.append(("receipt profile", False,
-                               f"receipt uses {claims.get('version')}, this verifier checks {RECEIPT_VERSION}. "
-                               "Use the verify_closure_receipt.py that came with the pack, or the toolkit "
-                               "version that made it"))
+                               f"receipt uses {claims.get('version')}, this verifier checks "
+                               f"{' and '.join(SUPPORTED_VERSIONS)}. Use the verify_closure_receipt.py that came "
+                               "with the pack, or the toolkit version that made it"))
             elif digest_ok:
                 rebuilt = build_claims(records, claims.get("iss"), claims.get("iat"))
                 same = canonical_json(rebuilt) == canonical_json(claims)

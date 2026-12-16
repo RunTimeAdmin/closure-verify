@@ -6,7 +6,8 @@ Run from the repository root:
     python tests/check_samples.py
 
 It checks that:
-  * the contained sample verifies as CLOSED and the leaky one as FAILED,
+  * the contained sample verifies as CLOSED, the leaky and leaky-exchange
+    ones as FAILED,
   * --require-closed passes the first and rejects the second (exit 3),
   * the verifier copy in each pack is a released verifier listed in README.md,
   * a one-byte edit to a report, or to the evidence, makes verification fail,
@@ -25,16 +26,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFIER = ROOT / "verify_closure_receipt.py"
-DEMO_KID = "TXniEEsE5ekUs7kPHaOzbCKkmBOAxYZWoKf8DPl4xkw"
+DEMO_KID = "TXniEEsE5ekUs7kPHaOzbCKkmBOAxYZWoKf8DPl4xkw"          # toolkit 0.2.4 samples
+DEMO_KID_030 = "kZSEaES8OdMGwxCQbMloDl-y-cq2_BpAktc_JLm_l8Q"      # toolkit 0.3.0 samples
 SAMPLES = {
-    "contained": ("DEMO-CONTAINED", "demo-grant-contained", "CLOSED"),
-    "leaky": ("DEMO-LEAKY", "demo-grant-leaky", "FAILED"),
+    "contained": ("DEMO-CONTAINED", "demo-grant-contained", "CLOSED", DEMO_KID),
+    "leaky": ("DEMO-LEAKY", "demo-grant-leaky", "FAILED", DEMO_KID),
+    "leaky-exchange": ("DEMO-LEAKY-EXCHANGE", "demo-grant-leaky-exchange", "FAILED", DEMO_KID_030),
 }
 
 failures = []
 
 
-def run(pack: Path, kid=DEMO_KID, engagement=None, epoch=None, require_closed=False) -> tuple[int, str]:
+def run(pack: Path, kid, engagement=None, epoch=None, require_closed=False) -> tuple[int, str]:
     cmd = [sys.executable, str(VERIFIER), str(pack), "--expect-kid", kid]
     if engagement:
         cmd += ["--expect-engagement", engagement]
@@ -67,12 +70,12 @@ if not listed:
     failures.append("this repository's verifier is not listed in README.md")
 
 
-for folder, (engagement, epoch, status) in SAMPLES.items():
+for folder, (engagement, epoch, status, kid) in SAMPLES.items():
     pack = ROOT / "samples" / folder
-    code, out = run(pack, engagement=engagement, epoch=epoch)
+    code, out = run(pack, kid, engagement=engagement, epoch=epoch)
     expect(f"{folder}: verifies as {status}", code, 0, out, f"Closure status: {status}")
 
-    code, out = run(pack, engagement=engagement, epoch=epoch, require_closed=True)
+    code, out = run(pack, kid, engagement=engagement, epoch=epoch, require_closed=True)
     expect(f"{folder}: --require-closed", code, 0 if status == "CLOSED" else 3, out)
 
     same = sha256(pack / "verify_closure_receipt.py") in RELEASED
@@ -82,9 +85,9 @@ for folder, (engagement, epoch, status) in SAMPLES.items():
 
     code, out = run(pack, kid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", engagement=engagement, epoch=epoch)
     expect(f"{folder}: wrong key id is rejected", code, 2, out)
-    code, out = run(pack, engagement="SOMEONE-ELSE", epoch=epoch)
+    code, out = run(pack, kid, engagement="SOMEONE-ELSE", epoch=epoch)
     expect(f"{folder}: wrong engagement is rejected", code, 2, out)
-    code, out = run(pack, engagement=engagement, epoch="another-grant")
+    code, out = run(pack, kid, engagement=engagement, epoch="another-grant")
     expect(f"{folder}: wrong epoch is rejected", code, 2, out)
 
     for target, needle in (("report.md", None), ("evidence.jsonl", '"outcome": "denied"')):
@@ -98,7 +101,7 @@ for folder, (engagement, epoch, status) in SAMPLES.items():
                 edited = data.replace(b"CLOSED", b"CLOSEd", 1) if b"CLOSED" in data else data + b" "
             assert edited != data
             (copy / target).write_bytes(edited)
-            code, out = run(copy, engagement=engagement, epoch=epoch)
+            code, out = run(copy, kid, engagement=engagement, epoch=epoch)
             expect(f"{folder}: edited {target} is rejected", code, 2, out)
 
 print()

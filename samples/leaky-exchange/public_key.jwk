@@ -1,0 +1,8 @@
+{
+  "crv": "Ed25519",
+  "kty": "OKP",
+  "x": "5N22b0eq6InjmRNks08nfkquvP23AGOB6ZSPgt6-lxk",
+  "kid": "kZSEaES8OdMGwxCQbMloDl-y-cq2_BpAktc_JLm_l8Q",
+  "alg": "EdDSA",
+  "use": "sig"
+}
