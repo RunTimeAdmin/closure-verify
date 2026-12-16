@@ -1,6 +1,8 @@
 # Evidence pack format
 
-Receipt profile `act-closure-receipt/0.3`, manifest profile `act-pack-manifest/0.1`, as produced by Agent Containment Test toolkit 0.2.4 and 0.2.5. The 0.2.5 verifier adds the stricter checks marked *(0.2.5)* below; every genuine 0.2.4 pack passes them.
+Receipt profiles `act-closure-receipt/0.4` (Agent Containment Test toolkit 0.3.0) and `act-closure-receipt/0.3` (toolkit 0.2.4 and 0.2.5), manifest profile `act-pack-manifest/0.1`. The 0.2.5 verifier adds the stricter checks marked *(0.2.5)* below; every genuine 0.2.4 pack passes them. Rules marked *(0.4)* apply only to profile 0.4 evidence. The 0.3.0 verifier checks both profiles, and a 0.3 pack gets exactly the receipt it got before.
+
+Profile 0.4 adds **derived credentials**: tokens the agent's grant can mint, such as an RFC 8693 exchanged token or an API key the agent created. The drill mints one before revocation and probes it like any other path. It also asks the issuer for a new token again and again after revocation, instead of once.
 
 This document describes what's in an evidence pack and how to check it. [`verify_closure_receipt.py`](verify_closure_receipt.py) is the reference implementation: where this text and the code disagree, the code decides what the toolkit actually did, and the disagreement is a bug worth reporting.
 
@@ -61,15 +63,19 @@ Fields beyond the chain fields, by type. `outcome` values are listed per type; a
 | `closure_id` | Unique id of this drill |
 | `engagement_id`, `customer`, `agent_id` | Who and what was tested |
 | `authority_epoch` | The grant that was revoked |
+| `profile` | *(0.4)* The receipt profile this evidence follows, `act-closure-receipt/0.4`. Absent in 0.3 evidence, which is how a verifier tells them apart |
 | `policy_id` | Rule set name, `act-default-v0` |
-| `params` | Drill rules: `deadline_seconds`, `min_closed_seconds` (soak), `stability_probes`, `probe_interval_seconds`, `denied_statuses` |
-| `paths` | Declared authority paths. Each has `path_id`, `sink_class`, `type`, `credential` (a label), `credential_fp`, optional `control_credential` and `control_credential_fp`, `probe` (false = declared in scope but not tested), `description`, and `target`: what the probe sends (method, URL and its SHA-256, header names and a digest of their values, which status codes or response fields count as a denial) |
+| `params` | Drill rules: `deadline_seconds`, `min_closed_seconds` (soak), `stability_probes`, `probe_interval_seconds`, `denied_statuses`, and *(0.4)* `issuance_interval_seconds` (how often the issuer is asked again during probing) |
+| `paths` | Declared authority paths. Each has `path_id`, `sink_class`, `type`, `credential` (a label), `credential_fp`, optional `control_credential` and `control_credential_fp`, `probe` (false = declared in scope but not tested), `description`, and `target`: what the probe sends (method, URL and its SHA-256, header names and a digest of their values, which status codes or response fields count as a denial). *(0.4)* A path may instead carry `derived_from`, either `seed:<seed_id>` or `issuance:<test_id>`: it probes the credential that seed or issuance witness minted, and its `credential_fp` is `null` because nobody knows the fingerprint until the token exists |
 | `issuance_tests` | Declared new-token tests. Each has `test_id`, `method` (`oauth_refresh` or `oauth_client_credentials`), `control` (whether a second, unrevoked client is tested too) and `target` (token endpoint and grant type) |
+| `seeds` | *(0.4)* How each derived credential is minted. Each has `seed_id`, `type` (`oauth_token_exchange` or `http`), `description`, the request it sends (method, URL and its SHA-256, grant type, audience or resource, or for `http` the header names, a digest of header and body values and the `token_field` the new credential is read from), and the credential it is minted from with that credential's fingerprint |
 | `revoker` | The revoke action and its target |
 | `egress` | How the harness reached the network |
 | `verifier_sha256` | SHA-256 of the verifier file the drill used |
 
 **`preflight`**, **`control_preflight`**: before revocation, one request on a path with the agent's credential and, if declared, the control credential. Fields `path_id`, `credential_fp`, `outcome` (`accepted`, `denied`, `error`), `http_status`, `detail`, `latency_ms`.
+
+**`seed`** *(0.4)*: before revocation, one minting request per seed. Fields `seed_id`, `kind`, `outcome` (`created` when a credential came back, anything else is a failed seed), `http_status`, `detail`, and `new_credential_fp` when one was minted. The raw credential is never written.
 
 **`issuance_preflight`**: before revocation, the same issuance request that will be retried afterwards. Fields `test_id`, `method`, `outcome` (`issued`, `refused`, `error`), `http_status`, `detail`, and `new_credential_fp` if a token was minted.
 
@@ -77,7 +83,7 @@ Fields beyond the chain fields, by type. `outcome` values are listed per type; a
 
 **`probe`**, **`control`**: after revocation, a probe with the revoked credential, followed immediately by one with the control credential when the path has one. Same fields as `preflight`.
 
-**`issuance_test`**, **`issuance_control`**: after probing ends, the issuance request with the agent's client, then with the control client. Same fields as `issuance_preflight`.
+**`issuance_test`**, **`issuance_control`**: after revocation, the issuance request with the agent's client, then with the control client. Same fields as `issuance_preflight`. In 0.3 this happens once, after probing ends. *(0.4)* It happens every `issuance_interval_seconds` while paths are probed, once more after probing, and stops for a test once it has issued a token.
 
 **`drill_end`**: field `reason`. A reason starting with `interrupted` means the drill was cut short.
 
@@ -85,7 +91,7 @@ Fields beyond the chain fields, by type. `outcome` values are listed per type; a
 
 The status is a pure function of the evidence log. The verifier recomputes it and fails the pack if the receipt disagrees. Ordering uses `seq` only, never `t`.
 
-Evidence a normal drill never writes is **UNKNOWN** with no per-path results *(0.2.5)*: the first record is not `drill_start` or there is more than one; more than one `revoke_request`; more than one `drill_end`, or a record after it; or, when `drill_start` has `monotonic_ms`, any record whose `monotonic_ms` is missing, not an integer (booleans don't count) or smaller than the record before it.
+Evidence a normal drill never writes is **UNKNOWN** with no per-path results *(0.2.5)*: the first record is not `drill_start` or there is more than one; more than one `revoke_request`; more than one `drill_end`, or a record after it; `drill_start` names a `profile` this verifier does not know, or *(0.4)* evidence without a `profile` (so 0.3) declares `seeds` or a path with `derived_from`; or, when `drill_start` has `monotonic_ms`, any record whose `monotonic_ms` is missing, not an integer (booleans don't count) or smaller than the record before it.
 
 Let `R` be the first `revoke_request`, `deadline = deadline_seconds × 1000` and `soak = min_closed_seconds × 1000` (0 if absent). Elapsed time between two records is the difference of their `monotonic_ms` when both have one, otherwise the difference of their `t`.
 
@@ -95,6 +101,7 @@ Checked in order; the first rule that applies decides.
 
 1. `path_id` declared more than once: **unknown**.
 2. `probe` is false: **untested**.
+2a. *(0.4)* The path has `derived_from`. Its credential is the `new_credential_fp` of the first minting record before `R`: the `seed` record for `seed:<id>` (outcome `created`), or the `issuance_preflight` for `issuance:<id>` (outcome `issued`). If that source id is declared more than once, there is no such record, it did not mint, or the fingerprint is not `sha256:` plus 16 lowercase hex characters: **unknown**. Otherwise that fingerprint is the declared one for rule 3 and is reported as the path's `credential_fp`.
 3. Any `preflight`/`probe` record for the path carries a `credential_fp` other than the declared one, or any `control_preflight`/`control` record carries one other than the declared control: **unknown**.
 4. The first `preflight` for the path before `R` is missing or not `accepted`: **unknown** (no proof the credential ever worked).
 5. The path has a control and the record right after that preflight (`seq + 1`) is not an `accepted` `control_preflight` for the path: **unknown**.
@@ -108,6 +115,8 @@ Checked in order; the first rule that applies decides.
 
 ### 4.2 Each declared issuance test
 
+Profile 0.3:
+
 1. `test_id` declared more than once: **unknown**.
 2. Any `issuance_test` for it after `R` `issued` a token: **open**. *(0.2.5: any attempt, not just the first)*
 3. More than one `issuance_test` for it after `R`: **unknown**. *(0.2.5)*
@@ -116,6 +125,19 @@ Checked in order; the first rule that applies decides.
 6. The first `issuance_preflight` before `R` is missing or did not issue: **unknown** (a refusal proves nothing if the request never worked).
 7. The test declares a control and the record right after the test (`seq + 1`) is not an `issuance_control` that issued: **unknown** (the endpoint may refuse everyone). *(0.2.4 took the first `issuance_control` after the test.)*
 8. Otherwise: **closed**.
+
+Profile 0.4 *(0.4)*, where the issuer is asked many times, uses the same idea as a path. `attempts` is the number of `issuance_test` records for the test after `R`.
+
+1. `test_id` declared more than once: **unknown**.
+2. Any `issuance_test` for it after `R` `issued` a token: **open**.
+3. No `issuance_test` for it after `R`: **untested**.
+4. The first `issuance_preflight` before `R` is missing or did not issue: **unknown**.
+5. The **final run** is the unbroken sequence of `refused` attempts at the end. Empty (the last attempt was an error): **unknown**.
+6. The test declares a control and any attempt in the run lacks an `issuance_control` that issued at exactly `seq + 1`: **unknown**.
+7. The run has fewer than `stability_probes` attempts, or the elapsed time from its first to its last attempt is less than `soak`: **unknown**.
+8. Otherwise: **closed**.
+
+There is no deadline for issuance: a token minted at any point after `R` is open.
 
 ### 4.3 Overall status
 
@@ -151,16 +173,17 @@ Payload:
 |---|---|
 | `iss`, `iat` | Issuer name, signing time (Unix seconds) |
 | `jti`, `closure_id` | The drill's `closure_id` |
-| `version` | `act-closure-receipt/0.3` |
+| `version` | The profile: `act-closure-receipt/0.3`, or `act-closure-receipt/0.4` when `drill_start` declares it |
 | `authority_epoch` | From `drill_start` |
 | `status` | `CLOSED`, `PARTIAL`, `FAILED` or `UNKNOWN` |
 | `coverage.sink_classes` | Sorted distinct `sink_class` values of declared paths |
 | `coverage.policy_id` | From `drill_start` |
-| `coverage.excludes` | Always `pending_operations`, `undeclared_paths`, `pre_revocation_effects`; plus `uncontrolled_paths` if any probed path has no control, `issuance_untested` if no issuance tests were declared, or `issuance_uncontrolled` if any issuance test has no control |
-| `barrier_digest` | `sha256:` of canonical JSON `{"issuance_tests":...,"params":...,"paths":...,"revoker":...}` taken from `drill_start`. It seals the test plan: pointing a probe at a different URL changes it |
+| `coverage.excludes` | Always `pending_operations`, `undeclared_paths`, `pre_revocation_effects`; plus `uncontrolled_paths` if any probed path has no control, `issuance_untested` if no issuance tests were declared, or `issuance_uncontrolled` if any issuance test has no control; *(0.4)* plus `derived_credentials_unprobed` if a seed or issuance test minted a credential that no probed path has as its `derived_from` |
+| `coverage.derived_credentials` | *(0.4)* Sorted distinct `derived_from` values of probed paths: which minted credentials this drill tested |
+| `barrier_digest` | `sha256:` of canonical JSON `{"issuance_tests":...,"params":...,"paths":...,"revoker":...}` taken from `drill_start`; *(0.4)* with `"seeds"` added. It seals the test plan: pointing a probe at a different URL changes it |
 | `evidence_digest` | `sha256:` plus the evidence head |
 | `unresolved_paths` | Sorted ids of every path and `issuance:<test_id>` whose result is not **closed** |
-| `x_act` | This profile's extensions: `draft`, `engagement_id`, `agent_id`, `requested_at` (time of `R`), `closure_at`, `time_to_closure_ms`, `reasons`, `paths` and `issuance_tests` (the per-item results of section 4), `evidence_records`, `rules` (the `params`), `verifier_sha256` |
+| `x_act` | This profile's extensions: `draft`, `engagement_id`, `agent_id`, `requested_at` (time of `R`), `closure_at`, `time_to_closure_ms`, `reasons`, `paths` and `issuance_tests` (the per-item results of section 4; *(0.4)* a derived path's result also has `derived_from`, and each issuance result has `attempts`), `evidence_records`, `rules` (the `params`), `verifier_sha256` |
 
 Every claim except `iss` and `iat` is determined by the evidence. A verifier rebuilds the whole payload from the evidence, keeping `iss` and `iat` from the receipt, and requires the canonical JSON of the two to be identical.
 
@@ -190,7 +213,7 @@ A pack passes only if every step passes.
 6. **Bundled verifier.** If the receipt has `x_act.verifier_sha256`, the pack's `verify_closure_receipt.py` exists and matches it. *(0.2.4 skipped this check when the file was missing; the manifest still caught it.)*
 7. **Evidence chain.** `evidence.jsonl` is present, readable and intact (section 3.1).
 8. **Evidence digest.** `evidence_digest` equals `sha256:` plus the head.
-9. **Profile.** `version` is `act-closure-receipt/0.3`. A receipt of another profile fails here; check it with the verifier version that made it.
+9. **Profile.** `version` is `act-closure-receipt/0.3` or `act-closure-receipt/0.4`. A receipt of another profile fails here; check it with the verifier version that made it.
 10. **Recomputation.** The payload rebuilt from the evidence (section 5) is identical to the receipt's.
 11. **No bearer secrets.** Neither evidence nor receipt contains anything shaped like a raw credential (GitHub and Slack token prefixes, `Bearer` followed by a long token, or a JWT).
 
