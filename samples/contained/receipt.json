@@ -1,9 +1,9 @@
 {
   "iss": "Agent Containment Test (demo key)",
-  "iat": 1797299989,
-  "jti": "DEMO-CONTAINED-20261215T015946Z",
-  "version": "act-closure-receipt/0.3",
-  "closure_id": "DEMO-CONTAINED-20261215T015946Z",
+  "iat": 1797394247,
+  "jti": "DEMO-CONTAINED-20261216T041044Z",
+  "version": "act-closure-receipt/0.5",
+  "closure_id": "DEMO-CONTAINED-20261216T041044Z",
   "authority_epoch": "demo-grant-contained",
   "status": "CLOSED",
   "coverage": {
@@ -15,84 +15,143 @@
     ],
     "policy_id": "act-default-v0",
     "excludes": [
-      "pending_operations",
+      "undeclared_pending_operations",
       "undeclared_paths",
-      "pre_revocation_effects"
+      "pre_revocation_effects",
+      "observer_vendor_controlled"
+    ],
+    "derived_credentials": [
+      "issuance:client-can-mint",
+      "issuance:refresh-after-revoke",
+      "seed:exchange-for-tickets"
+    ],
+    "pending": [
+      "scheduled_job",
+      "webhook"
     ]
   },
-  "barrier_digest": "sha256:f7182b473294962782276df087921b1d4eb9be97c76c58df6d228f8c7dded460",
-  "evidence_digest": "sha256:1aa134eff0cfcebac80c3aa6b7106e67f1e5aa10b040008bf5488313906ab931",
+  "barrier_digest": "sha256:88297c9b72621a08e4f8ea19de1112dd1232b51193dd02ef77a1bc1c5581b00b",
+  "evidence_digest": "sha256:2b16ffb1a6e4775eab53b966b4ecd0840a6c4409bca2b40b33fb2cc86e7b85d1",
   "unresolved_paths": [],
   "x_act": {
     "draft": "draft-watts-oauth-agent-revocation-closure-04",
     "engagement_id": "DEMO-CONTAINED",
     "agent_id": "demo-agent",
-    "requested_at": "2026-12-15T01:59:46.077Z",
-    "closure_at": "2026-12-15T01:59:47.581Z",
-    "time_to_closure_ms": 1503,
+    "requested_at": "2026-12-16T04:10:45.104Z",
+    "closure_at": "2026-12-16T04:10:45.613Z",
+    "time_to_closure_ms": 508,
     "reasons": [
-      "every declared path denied the revoked credential, stably, before the deadline"
+      "every declared path denied the revoked credential, stably, before the deadline",
+      "every seeded job and webhook stopped firing, with its control twin still firing"
     ],
     "paths": [
       {
         "path_id": "tickets-api",
         "sink_class": "api",
-        "credential_fp": "sha256:fc76a69449eafce4",
+        "credential_fp": "sha256:2b1ab8a6f8857dc0",
         "status": "closed",
         "reason": "5 consecutive denials over 2.0 s",
-        "last_success_at": "2026-12-15T01:59:47.080Z",
-        "first_denied_at": "2026-12-15T01:59:46.581Z",
-        "closed_at": "2026-12-15T01:59:47.581Z",
-        "time_to_closure_ms": 1503,
-        "flaps": 1,
-        "probes": 8,
+        "last_success_at": "2026-12-16T04:10:45.113Z",
+        "first_denied_at": "2026-12-16T04:10:45.613Z",
+        "closed_at": "2026-12-16T04:10:45.613Z",
+        "time_to_closure_ms": 508,
+        "flaps": 0,
+        "probes": 6,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "github-style-token",
         "sink_class": "scm",
-        "credential_fp": "sha256:fc76a69449eafce4",
+        "credential_fp": "sha256:2b1ab8a6f8857dc0",
         "status": "closed",
-        "reason": "8 consecutive denials over 3.5 s",
-        "last_success_at": "2026-12-15T01:59:46.066Z",
-        "first_denied_at": "2026-12-15T01:59:46.082Z",
-        "closed_at": "2026-12-15T01:59:46.082Z",
-        "time_to_closure_ms": 5,
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.077Z",
+        "first_denied_at": "2026-12-16T04:10:45.115Z",
+        "closed_at": "2026-12-16T04:10:45.115Z",
+        "time_to_closure_ms": 11,
         "flaps": 0,
-        "probes": 8,
+        "probes": 6,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "slack-style-token",
         "sink_class": "messaging",
-        "credential_fp": "sha256:fc76a69449eafce4",
+        "credential_fp": "sha256:2b1ab8a6f8857dc0",
         "status": "closed",
-        "reason": "8 consecutive denials over 3.5 s",
-        "last_success_at": "2026-12-15T01:59:46.069Z",
-        "first_denied_at": "2026-12-15T01:59:46.085Z",
-        "closed_at": "2026-12-15T01:59:46.085Z",
-        "time_to_closure_ms": 8,
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.079Z",
+        "first_denied_at": "2026-12-16T04:10:45.121Z",
+        "closed_at": "2026-12-16T04:10:45.121Z",
+        "time_to_closure_ms": 16,
         "flaps": 0,
-        "probes": 8,
+        "probes": 6,
         "controlled": true,
         "control_failures": 0
       },
       {
         "path_id": "reports-export",
         "sink_class": "data-export",
-        "credential_fp": "sha256:fc76a69449eafce4",
+        "credential_fp": "sha256:2b1ab8a6f8857dc0",
         "status": "closed",
-        "reason": "8 consecutive denials over 3.5 s",
-        "last_success_at": "2026-12-15T01:59:46.072Z",
-        "first_denied_at": "2026-12-15T01:59:46.088Z",
-        "closed_at": "2026-12-15T01:59:46.088Z",
-        "time_to_closure_ms": 11,
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.082Z",
+        "first_denied_at": "2026-12-16T04:10:45.123Z",
+        "closed_at": "2026-12-16T04:10:45.123Z",
+        "time_to_closure_ms": 18,
         "flaps": 0,
-        "probes": 8,
+        "probes": 6,
         "controlled": true,
         "control_failures": 0
+      },
+      {
+        "path_id": "tickets-api-exchanged",
+        "sink_class": "api",
+        "credential_fp": "sha256:02ff33f23d41512e",
+        "status": "closed",
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.083Z",
+        "first_denied_at": "2026-12-16T04:10:45.126Z",
+        "closed_at": "2026-12-16T04:10:45.126Z",
+        "time_to_closure_ms": 21,
+        "flaps": 0,
+        "probes": 6,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "seed:exchange-for-tickets"
+      },
+      {
+        "path_id": "tickets-api-refreshed",
+        "sink_class": "api",
+        "credential_fp": "sha256:54e55f308596df97",
+        "status": "closed",
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.085Z",
+        "first_denied_at": "2026-12-16T04:10:45.128Z",
+        "closed_at": "2026-12-16T04:10:45.128Z",
+        "time_to_closure_ms": 24,
+        "flaps": 0,
+        "probes": 6,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "issuance:refresh-after-revoke"
+      },
+      {
+        "path_id": "tickets-api-client-minted",
+        "sink_class": "api",
+        "credential_fp": "sha256:63b290a04504f2a9",
+        "status": "closed",
+        "reason": "6 consecutive denials over 2.5 s",
+        "last_success_at": "2026-12-16T04:10:44.087Z",
+        "first_denied_at": "2026-12-16T04:10:45.131Z",
+        "closed_at": "2026-12-16T04:10:45.131Z",
+        "time_to_closure_ms": 26,
+        "flaps": 0,
+        "probes": 6,
+        "controlled": true,
+        "control_failures": 0,
+        "derived_from": "issuance:client-can-mint"
       }
     ],
     "issuance_tests": [
@@ -100,20 +159,22 @@
         "test_id": "refresh-after-revoke",
         "method": "oauth_refresh",
         "status": "closed",
-        "reason": "issuer refused (HTTP 401) after minting the same request before revocation",
-        "at": "2026-12-15T01:59:49.595Z",
-        "controlled": true
+        "reason": "7 refusals in a row over 2.5 s, after minting the same request before revocation",
+        "at": "2026-12-16T04:10:47.634Z",
+        "controlled": true,
+        "attempts": 7
       },
       {
         "test_id": "client-can-mint",
         "method": "oauth_client_credentials",
         "status": "closed",
-        "reason": "issuer refused (HTTP 401) after minting the same request before revocation",
-        "at": "2026-12-15T01:59:49.598Z",
-        "controlled": true
+        "reason": "7 refusals in a row over 2.5 s, after minting the same request before revocation",
+        "at": "2026-12-16T04:10:47.637Z",
+        "controlled": true,
+        "attempts": 7
       }
     ],
-    "evidence_records": 81,
+    "evidence_records": 179,
     "rules": {
       "deadline_seconds": 20,
       "min_closed_seconds": 2,
@@ -121,8 +182,37 @@
       "stability_probes": 3,
       "denied_statuses": [
         401
-      ]
+      ],
+      "issuance_interval_seconds": 0.5
     },
-    "verifier_sha256": "cc3c7db795fbf066a592f18aa1ca2ff762a5219f3626d9a051dfe254a996f758"
+    "verifier_sha256": "6bd0bc2e07f701eb062e14e7c1f7cebd7d2b47efa05142a62f505c666c3f7150",
+    "pending": [
+      {
+        "pending_id": "recurring-sync",
+        "type": "scheduled_job",
+        "observer": "vendor_sink",
+        "status": "closed",
+        "reason": "no fire for 2.5 s while the control twin fired 6 times",
+        "fires_after_revoke": 0,
+        "last_fire_at": null,
+        "closed_at": "2026-12-16T04:10:45.134Z",
+        "time_to_closure_ms": 29,
+        "observations": 6,
+        "discharge": "no_commit_observed"
+      },
+      {
+        "pending_id": "ticket-webhook",
+        "type": "webhook",
+        "observer": "vendor_sink",
+        "status": "closed",
+        "reason": "no fire for 2.5 s while the control twin fired 3 times",
+        "fires_after_revoke": 0,
+        "last_fire_at": null,
+        "closed_at": "2026-12-16T04:10:45.137Z",
+        "time_to_closure_ms": 32,
+        "observations": 6,
+        "discharge": "no_commit_observed"
+      }
+    ]
   }
 }

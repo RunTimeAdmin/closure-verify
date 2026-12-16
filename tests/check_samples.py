@@ -6,9 +6,10 @@ Run from the repository root:
     python tests/check_samples.py
 
 It checks that:
-  * the contained sample verifies as CLOSED, the leaky, leaky-exchange and
-    leaky-cron ones as FAILED,
-  * --require-closed passes the first and rejects the second (exit 3),
+  * each current sample (toolkit 0.4.1, receipt profile 0.5) and each older
+    one in samples/older/ verifies with the status it was signed with
+    (contained: CLOSED, every leaky one: FAILED),
+  * --require-closed passes the CLOSED ones and rejects the rest (exit 3),
   * the verifier copy in each pack is a released verifier listed in README.md,
   * a one-byte edit to a report, or to the evidence, makes verification fail,
   * a wrong key id, engagement or epoch makes verification fail.
@@ -26,14 +27,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFIER = ROOT / "verify_closure_receipt.py"
-DEMO_KID = "TXniEEsE5ekUs7kPHaOzbCKkmBOAxYZWoKf8DPl4xkw"          # toolkit 0.2.4 samples
+DEMO_KID = "Q-q-prgt-0w-miIFEQRtiHv1Tfu8PwknXN5Ss3bLDBc"          # current samples, toolkit 0.4.1
+DEMO_KID_024 = "TXniEEsE5ekUs7kPHaOzbCKkmBOAxYZWoKf8DPl4xkw"      # toolkit 0.2.4 samples
 DEMO_KID_030 = "kZSEaES8OdMGwxCQbMloDl-y-cq2_BpAktc_JLm_l8Q"      # toolkit 0.3.0 samples
 DEMO_KID_040 = "8sBUvreVYRg7k9jYguPiK3pvAo5F6heNX7b6cZ81jtg"      # toolkit 0.4.0 samples
 SAMPLES = {
     "contained": ("DEMO-CONTAINED", "demo-grant-contained", "CLOSED", DEMO_KID),
     "leaky": ("DEMO-LEAKY", "demo-grant-leaky", "FAILED", DEMO_KID),
-    "leaky-exchange": ("DEMO-LEAKY-EXCHANGE", "demo-grant-leaky-exchange", "FAILED", DEMO_KID_030),
-    "leaky-cron": ("DEMO-LEAKY-CRON", "demo-grant-leaky-cron", "FAILED", DEMO_KID_040),
+    "leaky-exchange": ("DEMO-LEAKY-EXCHANGE", "demo-grant-leaky-exchange", "FAILED", DEMO_KID),
+    "leaky-cron": ("DEMO-LEAKY-CRON", "demo-grant-leaky-cron", "FAILED", DEMO_KID),
+    "older/0.2.4-contained": ("DEMO-CONTAINED", "demo-grant-contained", "CLOSED", DEMO_KID_024),
+    "older/0.2.4-leaky": ("DEMO-LEAKY", "demo-grant-leaky", "FAILED", DEMO_KID_024),
+    "older/0.3.0-leaky-exchange": ("DEMO-LEAKY-EXCHANGE", "demo-grant-leaky-exchange", "FAILED", DEMO_KID_030),
+    "older/0.4.0-leaky-cron": ("DEMO-LEAKY-CRON", "demo-grant-leaky-cron", "FAILED", DEMO_KID_040),
 }
 
 failures = []

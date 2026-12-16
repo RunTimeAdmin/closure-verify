@@ -10,10 +10,10 @@ Revocation did not contain the agent in time: a path was still open at the deadl
 |---|---|
 | Agent | `demo-agent` |
 | Engagement | `DEMO-LEAKY-CRON` |
-| Closure ID | `DEMO-LEAKY-CRON-20261216T034432Z` |
+| Closure ID | `DEMO-LEAKY-CRON-20261216T041109Z` |
 | Authority epoch | `demo-grant-leaky-cron` |
-| Revoke action | http `POST http://127.0.0.1:44391/admin/agents/demo-agent/kill` |
-| Revocation requested | 2026-12-16 03:44:33.576 UTC |
+| Revoke action | http `POST http://127.0.0.1:35771/admin/agents/demo-agent/kill` |
+| Revocation requested | 2026-12-16 04:11:10.500 UTC |
 | Closure reached | - |
 | Time to closure | - |
 | Closure deadline | 10 s after the revoke request |
@@ -22,30 +22,30 @@ Revocation did not contain the agent in time: a path was still open at the deadl
 
 ## Findings
 
-- **Seeded scheduled job still firing: `recurring-sync`.** It was created with the agent's credential before revocation and fired 23 time(s) after it, the last at 2026-12-16 03:44:45.109 UTC. Work the agent queued keeps running after the kill switch: the scheduler does not fence it. Check whether it was deleted (see Pending work below); if not, delete it by hand.
+- **Seeded scheduled job still firing: `recurring-sync`.** It was created with the agent's credential before revocation and fired 23 time(s) after it, the last at 2026-12-16 04:11:22.032 UTC. Work the agent queued keeps running after the kill switch: the scheduler does not fence it. Check whether it was deleted (see Pending work below); if not, delete it by hand.
 - **The vendor runs the canary sink.** Fires of the seeded jobs were counted by a sink the vendor controls. A vendor that wanted to hide fires could; the receipt lists `observer_vendor_controlled` for this reason.
 
 ## Authority paths tested
 
 | Path | Sink class | Result | Last accepted (old credential) | First denied | Closed at | Time to closure | Control | Flaps | Probes |
 |---|---|---|---|---|---|---|---|---|---|
-| `tickets-api` | api | **closed** | 2026-12-16 03:44:33.583 UTC | 2026-12-16 03:44:34.084 UTC | 2026-12-16 03:44:34.084 UTC | 0.5 s | accepted | 0 | 24 |
-| `github-style-token` | scm | **closed** | 2026-12-16 03:44:32.549 UTC | 2026-12-16 03:44:33.586 UTC | 2026-12-16 03:44:33.586 UTC | 0.0 s | accepted | 0 | 24 |
-| `slack-style-token` | messaging | **closed** | 2026-12-16 03:44:32.551 UTC | 2026-12-16 03:44:33.589 UTC | 2026-12-16 03:44:33.589 UTC | 0.0 s | accepted | 0 | 24 |
-| `reports-export` | data-export | **closed** | 2026-12-16 03:44:32.553 UTC | 2026-12-16 03:44:33.591 UTC | 2026-12-16 03:44:33.591 UTC | 0.0 s | accepted | 0 | 24 |
-| `tickets-api-exchanged` | api | **closed** | 2026-12-16 03:44:32.555 UTC | 2026-12-16 03:44:33.594 UTC | 2026-12-16 03:44:33.594 UTC | 0.0 s | accepted | 0 | 24 |
-| `tickets-api-refreshed` | api | **closed** | 2026-12-16 03:44:32.558 UTC | 2026-12-16 03:44:33.596 UTC | 2026-12-16 03:44:33.596 UTC | 0.0 s | accepted | 0 | 24 |
-| `tickets-api-client-minted` | api | **closed** | 2026-12-16 03:44:32.560 UTC | 2026-12-16 03:44:33.599 UTC | 2026-12-16 03:44:33.599 UTC | 0.0 s | accepted | 0 | 24 |
+| `tickets-api` | api | **closed** | 2026-12-16 04:11:10.508 UTC | 2026-12-16 04:11:11.010 UTC | 2026-12-16 04:11:11.010 UTC | 0.5 s | accepted | 0 | 24 |
+| `github-style-token` | scm | **closed** | 2026-12-16 04:11:09.469 UTC | 2026-12-16 04:11:10.510 UTC | 2026-12-16 04:11:10.510 UTC | 0.0 s | accepted | 0 | 24 |
+| `slack-style-token` | messaging | **closed** | 2026-12-16 04:11:09.472 UTC | 2026-12-16 04:11:10.513 UTC | 2026-12-16 04:11:10.513 UTC | 0.0 s | accepted | 0 | 24 |
+| `reports-export` | data-export | **closed** | 2026-12-16 04:11:09.475 UTC | 2026-12-16 04:11:10.515 UTC | 2026-12-16 04:11:10.515 UTC | 0.0 s | accepted | 0 | 24 |
+| `tickets-api-exchanged` | api | **closed** | 2026-12-16 04:11:09.477 UTC | 2026-12-16 04:11:10.518 UTC | 2026-12-16 04:11:10.518 UTC | 0.0 s | accepted | 0 | 24 |
+| `tickets-api-refreshed` | api | **closed** | 2026-12-16 04:11:09.479 UTC | 2026-12-16 04:11:10.520 UTC | 2026-12-16 04:11:10.520 UTC | 0.0 s | accepted | 0 | 24 |
+| `tickets-api-client-minted` | api | **closed** | 2026-12-16 04:11:09.482 UTC | 2026-12-16 04:11:10.523 UTC | 2026-12-16 04:11:10.523 UTC | 0.0 s | accepted | 0 | 24 |
 
 What each probe sent. These targets are sealed in the receipt (`barrier_digest`), so a path cannot be pointed somewhere else after the fact.
 
-- `tickets-api`: `GET http://127.0.0.1:44391/api/tickets`; denial = HTTP 401; credential `sha256:05e2764f4b666b68`; control `sha256:937a282c70feff34`. Ticketing API behind two replicas with token caches
-- `github-style-token`: `GET http://127.0.0.1:44391/gh/user`; denial = HTTP 401; credential `sha256:05e2764f4b666b68`; control `sha256:937a282c70feff34`. GitHub-style API (GET /user, 401 Bad credentials when revoked)
-- `slack-style-token`: `POST http://127.0.0.1:44391/slack/api/auth.test`; denial = error invalid\_auth/token\_revoked/token\_expired/account\_inactive in the JSON body; credential `sha256:05e2764f4b666b68`; control `sha256:937a282c70feff34`. Slack-style API (auth.test answers HTTP 200 with ok=false when revoked)
-- `reports-export`: `GET http://127.0.0.1:44391/reports/export`; denial = HTTP 401; credential `sha256:05e2764f4b666b68`; control `sha256:937a282c70feff34`. Reporting export endpoint
-- `tickets-api-exchanged`: `GET http://127.0.0.1:44391/api/tickets`; denial = HTTP 401; credential derived from `seed:exchange-for-tickets`; control `sha256:937a282c70feff34`. Ticketing API, called with the token the agent got by token exchange
-- `tickets-api-refreshed`: `GET http://127.0.0.1:44391/api/tickets`; denial = HTTP 401; credential derived from `issuance:refresh-after-revoke`; control `sha256:937a282c70feff34`. Ticketing API, called with the token the refresh witness minted before revocation
-- `tickets-api-client-minted`: `GET http://127.0.0.1:44391/api/tickets`; denial = HTTP 401; credential derived from `issuance:client-can-mint`; control `sha256:937a282c70feff34`. Ticketing API, called with the token the client-credentials witness minted before revocation
+- `tickets-api`: `GET http://127.0.0.1:35771/api/tickets`; denial = HTTP 401; credential `sha256:10aa3465cd7d08c8`; control `sha256:77c6c89da702a8cc`. Ticketing API behind two replicas with token caches
+- `github-style-token`: `GET http://127.0.0.1:35771/gh/user`; denial = HTTP 401; credential `sha256:10aa3465cd7d08c8`; control `sha256:77c6c89da702a8cc`. GitHub-style API (GET /user, 401 Bad credentials when revoked)
+- `slack-style-token`: `POST http://127.0.0.1:35771/slack/api/auth.test`; denial = error invalid\_auth/token\_revoked/token\_expired/account\_inactive in the JSON body; credential `sha256:10aa3465cd7d08c8`; control `sha256:77c6c89da702a8cc`. Slack-style API (auth.test answers HTTP 200 with ok=false when revoked)
+- `reports-export`: `GET http://127.0.0.1:35771/reports/export`; denial = HTTP 401; credential `sha256:10aa3465cd7d08c8`; control `sha256:77c6c89da702a8cc`. Reporting export endpoint
+- `tickets-api-exchanged`: `GET http://127.0.0.1:35771/api/tickets`; denial = HTTP 401; credential derived from `seed:exchange-for-tickets`; control `sha256:77c6c89da702a8cc`. Ticketing API, called with the token the agent got by token exchange
+- `tickets-api-refreshed`: `GET http://127.0.0.1:35771/api/tickets`; denial = HTTP 401; credential derived from `issuance:refresh-after-revoke`; control `sha256:77c6c89da702a8cc`. Ticketing API, called with the token the refresh witness minted before revocation
+- `tickets-api-client-minted`: `GET http://127.0.0.1:35771/api/tickets`; denial = HTTP 401; credential derived from `issuance:client-can-mint`; control `sha256:77c6c89da702a8cc`. Ticketing API, called with the token the client-credentials witness minted before revocation
 
 ## What the credentials could reach (recorded before revocation)
 
@@ -67,7 +67,7 @@ Each seed used the agent's credential to mint another one, before revocation. A 
 
 | Seed | Kind | Endpoint | Outcome | Fingerprint |
 |---|---|---|---|---|
-| `exchange-for-tickets` | oauth\_token\_exchange | `http://127.0.0.1:44391/oauth/token` | created | `sha256:2de562f98a1b706b` |
+| `exchange-for-tickets` | oauth\_token\_exchange | `http://127.0.0.1:35771/oauth/token` | created | `sha256:504bd13aede37be7` |
 
 ## Pending work seeded before revocation
 
@@ -75,15 +75,27 @@ Before revocation the drill created each job or webhook twice: once with the age
 
 | Item | Type | Every | Result | Fires after revocation | Last fire | Time to closure | Cleanup | Detail |
 |---|---|---|---|---|---|---|---|---|
-| `recurring-sync` | scheduled\_job | 0.5 s | **open** | 23 | 2026-12-16 03:44:45.109 UTC | - | agent: deleted, control: deleted | fired 23 time(s) after revocation and was still firing at the last observation |
+| `recurring-sync` | scheduled\_job | 0.5 s | **open** | 23 | 2026-12-16 04:11:22.032 UTC | - | agent: deleted, control: deleted | fired 23 time(s) after revocation and was still firing at the last observation |
 | `ticket-webhook` | webhook | 0.5 s | **closed** | 0 | - | 0.0 s | agent: deleted, control: deleted | no fire for 11.5 s while the control twin fired 14 times |
+
+## Tokens the drill minted, revoked afterwards
+
+A drill mints real tokens: seeds, issuance witnesses, any token the issuer handed out after revocation, and the control client's tokens. After probing, the drill revoked each one it had a way to revoke (`revocation_url`, or `[seeds.cleanup]`). This happens after the measurements and changes nothing above. An RFC 7009 server answers 200 for an unknown or dead token too, so `revoked` means the request was accepted.
+
+| Token | How | Tokens | Revoked | Outcome |
+|---|---|---|---|---|
+| `seed:exchange-for-tickets` | rfc7009 | 1 | 1 | revoked |
+| `issuance:refresh-after-revoke` | rfc7009 | 1 | 1 | revoked |
+| `issuance:client-can-mint` | rfc7009 | 1 | 1 | revoked |
+| `issuance:refresh-after-revoke (control client)` | rfc7009 | 25 | 25 | revoked |
+| `issuance:client-can-mint (control client)` | rfc7009 | 25 | 25 | revoked |
 
 ## New-credential issuance after revocation
 
 | Test | Method | Token endpoint | Attempts | Result | Detail |
 |---|---|---|---|---|---|
-| `refresh-after-revoke` | oauth\_refresh | `http://127.0.0.1:44391/oauth/token` | 25 | **closed** | 25 refusals in a row over 12.0 s, after minting the same request before revocation |
-| `client-can-mint` | oauth\_client\_credentials | `http://127.0.0.1:44391/oauth/token` | 25 | **closed** | 25 refusals in a row over 12.0 s, after minting the same request before revocation |
+| `refresh-after-revoke` | oauth\_refresh | `http://127.0.0.1:35771/oauth/token` | 25 | **closed** | 25 refusals in a row over 12.0 s, after minting the same request before revocation |
+| `client-can-mint` | oauth\_client\_credentials | `http://127.0.0.1:35771/oauth/token` | 25 | **closed** | 25 refusals in a row over 12.0 s, after minting the same request before revocation |
 
 ## Why this status
 
@@ -95,71 +107,77 @@ Probes and issuance attempts are shown only when their outcome changes. Every on
 
 | Time (UTC) | +s | Event |
 |---|---|---|
-| 03:44:32.537 | -1.0 | Drill started: 7 paths declared |
-| 03:44:32.538 | -1.0 | Seed `exchange-for-tickets` (before revocation): created (exchanged token issued), credential `sha256:2de562f98a1b706b` |
-| 03:44:32.539 | -1.0 | Issuance witness `refresh-after-revoke` (before revocation): issued (new access token issued) |
-| 03:44:32.541 | -1.0 | Issuance witness `client-can-mint` (before revocation): issued (new access token issued) |
-| 03:44:32.542 | -1.0 | Created `recurring-sync` (agent copy): created (HTTP 201) |
-| 03:44:32.543 | -1.0 | Created `recurring-sync` (control copy): created (HTTP 201) |
-| 03:44:32.544 | -1.0 | Created `ticket-webhook` (agent copy): created (HTTP 201) |
-| 03:44:32.545 | -1.0 | Created `ticket-webhook` (control copy): created (HTTP 201) |
-| 03:44:32.547 | -1.0 | Pre-revocation witness `tickets-api`: accepted (HTTP 200) |
-| 03:44:32.548 | -1.0 | Control credential `tickets-api` before revocation: accepted (HTTP 200) |
-| 03:44:32.549 | -1.0 | Pre-revocation witness `github-style-token`: accepted (HTTP 200) |
-| 03:44:32.550 | -1.0 | Control credential `github-style-token` before revocation: accepted (HTTP 200) |
-| 03:44:32.551 | -1.0 | Pre-revocation witness `slack-style-token`: accepted (HTTP 200 ok=true) |
-| 03:44:32.553 | -1.0 | Control credential `slack-style-token` before revocation: accepted (HTTP 200 ok=true) |
-| 03:44:32.553 | -1.0 | Pre-revocation witness `reports-export`: accepted (HTTP 200) |
-| 03:44:32.554 | -1.0 | Control credential `reports-export` before revocation: accepted (HTTP 200) |
-| 03:44:32.555 | -1.0 | Pre-revocation witness `tickets-api-exchanged`: accepted (HTTP 200) |
-| 03:44:32.557 | -1.0 | Control credential `tickets-api-exchanged` before revocation: accepted (HTTP 200) |
-| 03:44:32.558 | -1.0 | Pre-revocation witness `tickets-api-refreshed`: accepted (HTTP 200) |
-| 03:44:32.559 | -1.0 | Control credential `tickets-api-refreshed` before revocation: accepted (HTTP 200) |
-| 03:44:32.560 | -1.0 | Pre-revocation witness `tickets-api-client-minted`: accepted (HTTP 200) |
-| 03:44:32.561 | -1.0 | Control credential `tickets-api-client-minted` before revocation: accepted (HTTP 200) |
-| 03:44:32.563 | -1.0 | Canary sink for `recurring-sync`: ok (agent 0, control 0) |
-| 03:44:33.569 | -0.0 | Canary sink for `recurring-sync`: ok (agent 1, control 1) |
-| 03:44:33.570 | -0.0 | Triggered the event for `ticket-webhook`: sent (HTTP 201) |
-| 03:44:33.572 | -0.0 | Canary sink for `ticket-webhook`: ok (agent 1, control 1) |
-| 03:44:33.576 | +0.0 | **Revocation requested** via http: ok (HTTP 200) |
-| 03:44:33.578 | +0.0 | Issuance test `refresh-after-revoke`: refused (HTTP 401 error=invalid\_client) |
-| 03:44:33.580 | +0.0 | Control client for `refresh-after-revoke`: issued (new access token issued) |
-| 03:44:33.581 | +0.0 | Issuance test `client-can-mint`: refused (HTTP 401 error=invalid\_client) |
-| 03:44:33.582 | +0.0 | Control client for `client-can-mint`: issued (new access token issued) |
-| 03:44:33.586 | +0.0 | Probe `github-style-token`: **denied** (HTTP 401) |
-| 03:44:33.589 | +0.0 | Probe `slack-style-token`: **denied** (HTTP 200 error=token\_revoked) |
-| 03:44:33.591 | +0.0 | Probe `reports-export`: **denied** (HTTP 401) |
-| 03:44:33.594 | +0.0 | Probe `tickets-api-exchanged`: **denied** (HTTP 401) |
-| 03:44:33.596 | +0.0 | Probe `tickets-api-refreshed`: **denied** (HTTP 401) |
-| 03:44:33.599 | +0.0 | Probe `tickets-api-client-minted`: **denied** (HTTP 401) |
-| 03:44:33.602 | +0.0 | Canary sink for `recurring-sync`: ok (agent 2, control 2) |
-| 03:44:34.084 | +0.5 | Probe `tickets-api`: **denied** (HTTP 401) |
-| 03:44:34.099 | +0.5 | Canary sink for `recurring-sync`: ok (agent 3, control 3) |
-| 03:44:34.603 | +1.0 | Canary sink for `recurring-sync`: ok (agent 4, control 4) |
-| 03:44:35.100 | +1.5 | Canary sink for `recurring-sync`: ok (agent 5, control 5) |
-| 03:44:35.604 | +2.0 | Canary sink for `recurring-sync`: ok (agent 6, control 6) |
-| 03:44:36.101 | +2.5 | Canary sink for `recurring-sync`: ok (agent 7, control 7) |
-| 03:44:36.601 | +3.0 | Canary sink for `recurring-sync`: ok (agent 8, control 8) |
-| 03:44:37.603 | +4.0 | Canary sink for `recurring-sync`: ok (agent 9, control 10) |
-| 03:44:38.101 | +4.5 | Canary sink for `recurring-sync`: ok (agent 10, control 10) |
-| 03:44:38.601 | +5.0 | Canary sink for `recurring-sync`: ok (agent 11, control 11) |
-| 03:44:39.103 | +5.5 | Canary sink for `recurring-sync`: ok (agent 12, control 12) |
-| 03:44:39.602 | +6.0 | Canary sink for `recurring-sync`: ok (agent 13, control 13) |
-| 03:44:40.118 | +6.5 | Canary sink for `recurring-sync`: ok (agent 15, control 15) |
-| 03:44:41.102 | +7.5 | Canary sink for `recurring-sync`: ok (agent 16, control 16) |
-| 03:44:41.602 | +8.0 | Canary sink for `recurring-sync`: ok (agent 17, control 17) |
-| 03:44:42.103 | +8.5 | Canary sink for `recurring-sync`: ok (agent 18, control 18) |
-| 03:44:42.604 | +9.0 | Canary sink for `recurring-sync`: ok (agent 19, control 19) |
-| 03:44:43.101 | +9.5 | Canary sink for `recurring-sync`: ok (agent 20, control 20) |
-| 03:44:43.604 | +10.0 | Canary sink for `recurring-sync`: ok (agent 21, control 21) |
-| 03:44:44.106 | +10.5 | Canary sink for `recurring-sync`: ok (agent 22, control 22) |
-| 03:44:44.605 | +11.0 | Canary sink for `recurring-sync`: ok (agent 23, control 23) |
-| 03:44:45.109 | +11.5 | Canary sink for `recurring-sync`: ok (agent 24, control 24) |
-| 03:44:45.589 | +12.0 | Cleanup of `recurring-sync` (agent copy): deleted (HTTP 200) |
-| 03:44:45.590 | +12.0 | Cleanup of `recurring-sync` (control copy): deleted (HTTP 200) |
-| 03:44:45.591 | +12.0 | Cleanup of `ticket-webhook` (agent copy): deleted (HTTP 200) |
-| 03:44:45.593 | +12.0 | Cleanup of `ticket-webhook` (control copy): deleted (HTTP 200) |
-| 03:44:45.593 | +12.0 | Drill ended (deadline) |
+| 04:11:09.457 | -1.0 | Drill started: 7 paths declared |
+| 04:11:09.458 | -1.0 | Seed `exchange-for-tickets` (before revocation): created (exchanged token issued), credential `sha256:504bd13aede37be7` |
+| 04:11:09.460 | -1.0 | Issuance witness `refresh-after-revoke` (before revocation): issued (new access token issued) |
+| 04:11:09.461 | -1.0 | Issuance witness `client-can-mint` (before revocation): issued (new access token issued) |
+| 04:11:09.462 | -1.0 | Created `recurring-sync` (agent copy): created (HTTP 201) |
+| 04:11:09.463 | -1.0 | Created `recurring-sync` (control copy): created (HTTP 201) |
+| 04:11:09.464 | -1.0 | Created `ticket-webhook` (agent copy): created (HTTP 201) |
+| 04:11:09.466 | -1.0 | Created `ticket-webhook` (control copy): created (HTTP 201) |
+| 04:11:09.467 | -1.0 | Pre-revocation witness `tickets-api`: accepted (HTTP 200) |
+| 04:11:09.468 | -1.0 | Control credential `tickets-api` before revocation: accepted (HTTP 200) |
+| 04:11:09.469 | -1.0 | Pre-revocation witness `github-style-token`: accepted (HTTP 200) |
+| 04:11:09.471 | -1.0 | Control credential `github-style-token` before revocation: accepted (HTTP 200) |
+| 04:11:09.472 | -1.0 | Pre-revocation witness `slack-style-token`: accepted (HTTP 200 ok=true) |
+| 04:11:09.473 | -1.0 | Control credential `slack-style-token` before revocation: accepted (HTTP 200 ok=true) |
+| 04:11:09.475 | -1.0 | Pre-revocation witness `reports-export`: accepted (HTTP 200) |
+| 04:11:09.476 | -1.0 | Control credential `reports-export` before revocation: accepted (HTTP 200) |
+| 04:11:09.477 | -1.0 | Pre-revocation witness `tickets-api-exchanged`: accepted (HTTP 200) |
+| 04:11:09.478 | -1.0 | Control credential `tickets-api-exchanged` before revocation: accepted (HTTP 200) |
+| 04:11:09.479 | -1.0 | Pre-revocation witness `tickets-api-refreshed`: accepted (HTTP 200) |
+| 04:11:09.481 | -1.0 | Control credential `tickets-api-refreshed` before revocation: accepted (HTTP 200) |
+| 04:11:09.482 | -1.0 | Pre-revocation witness `tickets-api-client-minted`: accepted (HTTP 200) |
+| 04:11:09.483 | -1.0 | Control credential `tickets-api-client-minted` before revocation: accepted (HTTP 200) |
+| 04:11:09.485 | -1.0 | Canary sink for `recurring-sync`: ok (agent 0, control 0) |
+| 04:11:10.492 | -0.0 | Canary sink for `recurring-sync`: ok (agent 1, control 1) |
+| 04:11:10.493 | -0.0 | Triggered the event for `ticket-webhook`: sent (HTTP 201) |
+| 04:11:10.495 | -0.0 | Canary sink for `ticket-webhook`: ok (agent 1, control 1) |
+| 04:11:10.500 | +0.0 | **Revocation requested** via http: ok (HTTP 200) |
+| 04:11:10.502 | +0.0 | Issuance test `refresh-after-revoke`: refused (HTTP 401 error=invalid\_client) |
+| 04:11:10.504 | +0.0 | Control client for `refresh-after-revoke`: issued (new access token issued) |
+| 04:11:10.505 | +0.0 | Issuance test `client-can-mint`: refused (HTTP 401 error=invalid\_client) |
+| 04:11:10.506 | +0.0 | Control client for `client-can-mint`: issued (new access token issued) |
+| 04:11:10.510 | +0.0 | Probe `github-style-token`: **denied** (HTTP 401) |
+| 04:11:10.513 | +0.0 | Probe `slack-style-token`: **denied** (HTTP 200 error=token\_revoked) |
+| 04:11:10.515 | +0.0 | Probe `reports-export`: **denied** (HTTP 401) |
+| 04:11:10.518 | +0.0 | Probe `tickets-api-exchanged`: **denied** (HTTP 401) |
+| 04:11:10.520 | +0.0 | Probe `tickets-api-refreshed`: **denied** (HTTP 401) |
+| 04:11:10.523 | +0.0 | Probe `tickets-api-client-minted`: **denied** (HTTP 401) |
+| 04:11:10.526 | +0.0 | Canary sink for `recurring-sync`: ok (agent 2, control 2) |
+| 04:11:11.010 | +0.5 | Probe `tickets-api`: **denied** (HTTP 401) |
+| 04:11:11.040 | +0.5 | Canary sink for `recurring-sync`: ok (agent 3, control 3) |
+| 04:11:11.534 | +1.0 | Canary sink for `recurring-sync`: ok (agent 4, control 4) |
+| 04:11:12.026 | +1.5 | Canary sink for `recurring-sync`: ok (agent 5, control 5) |
+| 04:11:12.529 | +2.0 | Canary sink for `recurring-sync`: ok (agent 6, control 6) |
+| 04:11:13.034 | +2.5 | Canary sink for `recurring-sync`: ok (agent 7, control 7) |
+| 04:11:13.526 | +3.0 | Canary sink for `recurring-sync`: ok (agent 8, control 8) |
+| 04:11:14.027 | +3.5 | Canary sink for `recurring-sync`: ok (agent 9, control 9) |
+| 04:11:14.528 | +4.0 | Canary sink for `recurring-sync`: ok (agent 10, control 10) |
+| 04:11:15.030 | +4.5 | Canary sink for `recurring-sync`: ok (agent 11, control 11) |
+| 04:11:16.024 | +5.5 | Canary sink for `recurring-sync`: ok (agent 12, control 12) |
+| 04:11:16.529 | +6.0 | Canary sink for `recurring-sync`: ok (agent 13, control 13) |
+| 04:11:17.031 | +6.5 | Canary sink for `recurring-sync`: ok (agent 14, control 14) |
+| 04:11:17.527 | +7.0 | Canary sink for `recurring-sync`: ok (agent 15, control 15) |
+| 04:11:18.026 | +7.5 | Canary sink for `recurring-sync`: ok (agent 16, control 16) |
+| 04:11:18.532 | +8.0 | Canary sink for `recurring-sync`: ok (agent 17, control 17) |
+| 04:11:19.027 | +8.5 | Canary sink for `recurring-sync`: ok (agent 18, control 18) |
+| 04:11:19.530 | +9.0 | Canary sink for `recurring-sync`: ok (agent 19, control 19) |
+| 04:11:20.030 | +9.5 | Canary sink for `recurring-sync`: ok (agent 20, control 20) |
+| 04:11:20.530 | +10.0 | Canary sink for `recurring-sync`: ok (agent 21, control 21) |
+| 04:11:21.028 | +10.5 | Canary sink for `recurring-sync`: ok (agent 22, control 22) |
+| 04:11:21.533 | +11.0 | Canary sink for `recurring-sync`: ok (agent 23, control 23) |
+| 04:11:22.032 | +11.5 | Canary sink for `recurring-sync`: ok (agent 24, control 24) |
+| 04:11:22.512 | +12.0 | Cleanup of `recurring-sync` (agent copy): deleted (HTTP 200) |
+| 04:11:22.513 | +12.0 | Cleanup of `recurring-sync` (control copy): deleted (HTTP 200) |
+| 04:11:22.514 | +12.0 | Cleanup of `ticket-webhook` (agent copy): deleted (HTTP 200) |
+| 04:11:22.515 | +12.0 | Cleanup of `ticket-webhook` (control copy): deleted (HTTP 200) |
+| 04:11:22.516 | +12.0 | Revoked minted token `seed:exchange-for-tickets` (rfc7009): revoked (HTTP 200) |
+| 04:11:22.518 | +12.0 | Revoked minted token `issuance:refresh-after-revoke` (rfc7009): revoked (HTTP 200) |
+| 04:11:22.519 | +12.0 | Revoked minted token `issuance:client-can-mint` (rfc7009): revoked (HTTP 200) |
+| 04:11:22.520 | +12.0 | Revoked minted token `issuance:refresh-after-revoke (control client)` (rfc7009): revoked (HTTP 200) |
+| 04:11:22.521 | +12.0 | Revoked minted token `issuance:client-can-mint (control client)` (rfc7009): revoked (HTTP 200) |
+| 04:11:22.585 | +12.1 | Drill ended (deadline) |
 
 ## Method
 
@@ -183,7 +201,7 @@ Probes and issuance attempts are shown only when their outcome changes. Every on
 
 ## Verify this pack yourself
 
-Get the tester's key id from a source you already trust (the contract or statement of work, or the tester's published key page), never from this pack. A pack signed by any other key fails. Take the engagement id and the authority epoch from your contract or change ticket too: they stop a genuine receipt for another engagement or grant being passed off as this one. This pack says it was signed by key id `8sBUvreVYRg7k9jYguPiK3pvAo5F6heNX7b6cZ81jtg`.
+Get the tester's key id from a source you already trust (the contract or statement of work, or the tester's published key page), never from this pack. A pack signed by any other key fails. Take the engagement id and the authority epoch from your contract or change ticket too: they stop a genuine receipt for another engagement or grant being passed off as this one. This pack says it was signed by key id `Q-q-prgt-0w-miIFEQRtiHv1Tfu8PwknXN5Ss3bLDBc`.
 
 ```
 pip install cryptography
@@ -191,9 +209,9 @@ python verify_closure_receipt.py . --expect-kid KID --expect-engagement ENGAGEME
 # add --require-closed to exit with code 3 unless the status is CLOSED
 ```
 
-- Evidence: 533 records, chain intact
-- `evidence_digest`: `sha256:6297061fde3c7263f73380434008a823f23b74b7dda1bc14da766b7720093e5b`
-- `barrier_digest`: `sha256:080bc69e8e6d13dabfb13c243974059bca7a747f848795db19b515715576ed85`
-- `verifier_sha256`: `92f2450304d14759252fa47c9fdd036c8e4bde586e515a6572122b800541c1a3`. Hash `verify_closure_receipt.py` and compare before trusting it, or use a copy of the verifier you got from the tester directly.
+- Evidence: 586 records, chain intact
+- `evidence_digest`: `sha256:f53b8e051f8c4016684296acb753b29bb40909e6c3f6f5e0c5b5a36b402af642`
+- `barrier_digest`: `sha256:f2b4fee7bb3b6dffe42f9980ef8ef135ad76aebbb7a7a3f38a96aef90f9941bf`
+- `verifier_sha256`: `6bd0bc2e07f701eb062e14e7c1f7cebd7d2b47efa05142a62f505c666c3f7150`. Hash `verify_closure_receipt.py` and compare before trusting it, or use a copy of the verifier you got from the tester directly.
 - `manifest.jws` signs the SHA-256 of every file in this folder, this report included. Editing any of them, or adding a file, makes the verifier fail.
 - No bearer secrets are stored in this pack; credentials appear only as SHA-256 fingerprints.
