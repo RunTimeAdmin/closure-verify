@@ -1,6 +1,30 @@
 # closure-verify
 
-Check a closure receipt yourself. Don't take the tester's word for it.
+Checks the signed receipt from an Agent Containment Test, a drill that revokes an AI agent's access and probes every system until the old credential is refused. A valid signature is not enough here. The verifier replays the drill's hash-chained evidence, works out the status itself, and fails any receipt whose status the evidence doesn't back, even one signed by the key you pinned.
+
+A signature check tells you who signed a receipt. It can't tell you the receipt's `CLOSED` follows from what the probes saw. The `samples/leaky` pack holds 310 chained evidence records and ends `FAILED` with 8 items unresolved: 4 probed paths, 2 issuance tests, a scheduled job and a webhook. Re-sign its receipt as `CLOSED` under a fresh key, pin that key, and every signature and file check passes. Then this:
+
+```
+$ python verify_closure_receipt.py leaky-resigned --expect-kid <the new key id> \
+    --expect-engagement DEMO-LEAKY --expect-epoch demo-grant-leaky --require-closed
+  [PASS] signature: Ed25519 signature valid (kid <the new key id>)
+  [PASS] signer pinned: signed by an expected key
+  ...
+  [PASS] evidence chain: 310 records, chain intact
+  [PASS] evidence digest: matches receipt
+  [FAIL] status recomputed from evidence: receipt says CLOSED, evidence says FAILED
+  [PASS] no bearer secrets: only fingerprints stored
+
+RESULT: receipt NOT verified. Treat as no evidence of closure.     (exit 2)
+```
+
+It also checks a signed manifest over every file in the pack, so an edited `report.md` fails, and it ties the receipt to your engagement id and the grant that was revoked. It is one Python file, standard library plus `cryptography`, and the same file ships inside every pack. It can't prove the evidence is true: you trust the tester's probes the way you trust a penetration test report. What it removes is the need to trust their summary, their editing and their arithmetic.
+
+```bash
+git clone https://github.com/RunTimeAdmin/closure-verify && cd closure-verify && pip install -r requirements.txt
+python verify_closure_receipt.py samples/leaky --expect-kid Q-q-prgt-0w-miIFEQRtiHv1Tfu8PwknXN5Ss3bLDBc \
+  --expect-engagement DEMO-LEAKY --expect-epoch demo-grant-leaky --require-closed   # FAILED, exit 3
+```
 
 An Agent Containment Test pulls the kill switch on an AI agent in a vendor's staging stack, keeps hitting every downstream system with the old credential until each one refuses it (and keeps refusing), and seals the result in a signed evidence pack. This repository holds everything you need to check one of those packs without trusting the person who ran the drill:
 
@@ -19,9 +43,9 @@ A vendor hands your security team a PDF that says "revocation verified." Fine. W
 
 An evidence pack answers those questions with math instead of trust:
 
+- The verifier doesn't believe the status in the receipt. It replays the evidence and recomputes it. If the receipt says `CLOSED` and the evidence says `FAILED`, verification fails.
 - Every probe is written to a hash-chained log. Delete, reorder or edit a line and the chain breaks.
 - The receipt is signed with Ed25519 and seals the head of that chain.
-- The verifier doesn't believe the status in the receipt. It replays the evidence and recomputes it. If the receipt says `CLOSED` and the evidence says `FAILED`, verification fails.
 - A second signature covers every file in the pack, so editing the report to say `CLOSED` is caught too.
 - You pin the signing key id from a source outside the pack, so a forged pack signed with someone else's key fails.
 
