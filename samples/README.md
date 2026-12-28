@@ -17,7 +17,7 @@ Each shows the full 0.5 evidence: seeds and derived paths (`derived_from`), issu
 
 ## Older samples
 
-One pack from each earlier toolkit, kept so you can check that the newest verifier still gives them exactly the receipt they were signed with. Same engagement and epoch as the current sample of the same scenario.
+Packs from earlier toolkits, kept so you can check that the newest verifier still gives them exactly the receipt they were signed with. Same engagement and epoch as the current sample of the same scenario.
 
 | Folder | Toolkit | Receipt profile | Demo key id |
 |---|---|---|---|
@@ -27,6 +27,6 @@ One pack from each earlier toolkit, kept so you can check that the newest verifi
 
 None of the demo keys is the production key, and every private half was deleted after signing. Don't add any of these ids to an allow-list for real packs.
 
-Don't add, edit or rename files inside a pack folder: the signed manifest covers every file in it, so anything extra makes verification fail. That's the feature, not a bug.
+Don't add, edit or rename files inside a pack folder: the signed manifest covers every file in it, so anything extra makes verification fail.
 
 See the [README](../README.md#try-it-on-the-samples) for the commands.
