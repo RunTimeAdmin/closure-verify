@@ -44,7 +44,7 @@ It verifies every sample with its expected status, kid, engagement and epoch; ch
 
 ## Security reports
 
-`SECURITY.md` routes reports to drills@closuredrill.com or GitHub private vulnerability reporting. A pack that verifies when it shouldn't is the most serious class of bug here. When a report or review comes in, reproduce it against current `main` before changing anything; several past findings only worked with hand-built evidence a real drill never writes.
+`SECURITY.md` routes reports to drills@closuredrill.com or GitHub private vulnerability reporting. A pack that verifies when it shouldn't is the most serious class of bug here. When a report comes in, reproduce it against current `main` before changing anything.
 
 ## Writing style
 
