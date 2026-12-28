@@ -259,4 +259,26 @@ Any exception while checking is a failure, never a pass. A receipt, key, manifes
 
 ## 8. Threat model in one paragraph
 
-The signature and pinned key stop outsiders forging or editing packs. The hash chain and recomputation stop the tester (or anyone after them) quietly editing evidence or rounding a result up to `CLOSED`. The manifest stops edits to the human-readable files. The control credentials and pre-revocation witnesses stop a dead or blanket-refusing endpoint from looking like closure, and the control twin does the same for a stopped scheduler. In profile 0.5 the vendor runs the canary sink, so a dishonest vendor could hide a fire; the receipt lists `observer_vendor_controlled` for that reason. None of this stops a dishonest tester fabricating a whole log at the time of the drill; that trust sits with the tester, exactly as it does for a penetration test report. A future profile may add RFC 3161 timestamps or vendor-side counter-signatures to narrow it.
+The signature and pinned key stop outsiders forging or editing packs. The hash chain and recomputation stop the tester (or anyone after them) quietly editing evidence or rounding a result up to `CLOSED`. The manifest stops edits to the human-readable files. The control credentials and pre-revocation witnesses stop a dead or blanket-refusing endpoint from looking like closure, and the control twin does the same for a stopped scheduler. In profile 0.5 the vendor runs the canary sink, so a dishonest vendor could hide a fire; the receipt lists `observer_vendor_controlled` for that reason. None of this stops a dishonest tester fabricating a whole log at the time of the drill; that trust sits with the tester, exactly as it does for a penetration test report.
+
+## 9. What a verified pack covers
+
+A verified pack shows that the status follows from the evidence, that nothing changed after signing, and which key signed it. It does not show:
+
+- **That the evidence is true.** The tester runs the probes and writes the log. You're trusting the tester the way you trust any penetration test report. What the pack removes is the need to trust their summary, their editing and their arithmetic.
+- **Anything about paths nobody declared.** Read the path list in the report, not just the status. The receipt always lists `undeclared_paths` under `coverage.excludes` for this reason.
+- **That all queued or delegated work stops.** *(0.5)* Seeded jobs and webhooks are samples, not an inventory of what the agent queued, so `undeclared_pending_operations` stays in `coverage.excludes`. The vendor runs the canary sink the drill reads, so a vendor could hide a fire: `observer_vendor_controlled` says so. Without seeded items, pending work is out of scope (`pending_operations`). Retries and child agents are out of scope either way.
+- **Anything about derived credentials nobody declared.** *(0.4)* `coverage.derived_credentials` lists the ones the drill probed. `derived_credentials_unprobed` means something was minted that no probe checked.
+- **Compliance with a standard.** State names follow [draft-watts-oauth-agent-revocation-closure](https://datatracker.ietf.org/doc/draft-watts-oauth-agent-revocation-closure/), an individual Internet-Draft, not a standard. The receipt format is this toolkit's own profile.
+
+| `coverage.excludes` value | Meaning |
+|---|---|
+| `undeclared_paths` | Paths missing from the plan were not tested |
+| `pre_revocation_effects` | What the agent did before the revoke was not undone or checked |
+| `pending_operations` | No queued or scheduled work was tested |
+| `undeclared_pending_operations` | *(0.5)* Only the seeded jobs and webhooks were tested |
+| `observer_vendor_controlled` | *(0.5)* The vendor runs the sink that counts the fires |
+| `uncontrolled_paths` | At least one probed path had no control credential |
+| `issuance_untested` | Nobody asked the issuer for a new token |
+| `issuance_uncontrolled` | At least one issuance test had no control client |
+| `derived_credentials_unprobed` | *(0.4)* A token the drill minted was not probed after revocation |

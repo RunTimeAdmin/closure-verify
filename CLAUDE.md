@@ -7,7 +7,7 @@ Notes for anyone (human or Claude) working on this repository. The README is for
 The public, Apache-2.0 home of the closure receipt verifier. It lets anyone check an Agent Containment Test evidence pack without trusting the tester. It holds only:
 
 - `verify_closure_receipt.py`: the verifier, one file, standard library plus `cryptography`
-- `SPEC.md`: pack, receipt and manifest format plus the classification rules
+- `SPEC.md`: pack, receipt and manifest format, the classification rules, and what a verified pack covers (section 9)
 - `published-keys.json`: production key ids, mirrored from closuredrill.com/.well-known/act-keys.json
 - `samples/`: demo packs (current at the top level, earlier toolkit versions in `samples/older/`)
 - `tests/check_samples.py`: the only test; CI runs it on Linux, macOS and Windows
@@ -48,4 +48,6 @@ It verifies every sample with its expected status, kid, engagement and epoch; ch
 
 ## Writing style
 
-The README and SPEC are read by security reviewers deciding whether to trust a pack. Plain, direct English, no hype, no em dashes. Say what verification proves (the summary, editing and arithmetic follow from the evidence) and what it doesn't (that the probes themselves were honest).
+The READMEs are for the people using this repo to check a pack: what it does, how to run it, how to read the result. No to-do lists, decision history or lists of weak spots there. The README keeps the plain statement that the probes are the tester's own work and points to `coverage.excludes`, so nobody reads too much into `CLOSED`; the full scope lives in SPEC.md section 9.
+
+The README and SPEC are read by security reviewers deciding whether to trust a pack. Plain, direct English, no hype, no em dashes.

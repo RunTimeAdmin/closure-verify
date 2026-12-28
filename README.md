@@ -18,7 +18,7 @@ $ python verify_closure_receipt.py leaky-resigned --expect-kid <the new key id> 
 RESULT: receipt NOT verified. Treat as no evidence of closure.     (exit 2)
 ```
 
-It also checks a signed manifest over every file in the pack, so an edited `report.md` fails, and it ties the receipt to your engagement id and the grant that was revoked. It is one Python file, standard library plus `cryptography`, and the same file ships inside every pack. It can't prove the evidence is true: you trust the tester's probes the way you trust a penetration test report. What it removes is the need to trust their summary, their editing and their arithmetic.
+It also checks a signed manifest over every file in the pack, so an edited `report.md` fails, and it ties the receipt to your engagement id and the grant that was revoked. It is one Python file, standard library plus `cryptography`, and the same file ships inside every pack. You trust the tester's probes the way you trust a penetration test report. You don't have to trust their summary, their editing or their arithmetic.
 
 ```bash
 git clone https://github.com/RunTimeAdmin/closure-verify && cd closure-verify && pip install -r requirements.txt
@@ -26,16 +26,16 @@ python verify_closure_receipt.py samples/leaky --expect-kid Q-q-prgt-0w-miIFEQRt
   --expect-engagement DEMO-LEAKY --expect-epoch demo-grant-leaky --require-closed   # FAILED, exit 3
 ```
 
-An Agent Containment Test pulls the kill switch on an AI agent in a vendor's staging stack, keeps hitting every downstream system with the old credential until each one refuses it (and keeps refusing), and seals the result in a signed evidence pack. This repository holds everything you need to check one of those packs without trusting the person who ran the drill:
+An Agent Containment Test pulls the kill switch on an AI agent in a vendor's staging stack, keeps hitting every downstream system with the old credential until each one refuses it (and keeps refusing), and seals the result in a signed evidence pack. This repository holds everything you need to check one of those packs without taking the tester's word for the result:
 
 | File | What it is |
 |---|---|
 | [`verify_closure_receipt.py`](verify_closure_receipt.py) | The verifier. One file, Python standard library plus `cryptography`. Byte-for-byte the same file that ships inside every pack |
 | [`SPEC.md`](SPEC.md) | The pack, evidence, receipt and manifest formats, and the exact rules that turn evidence into a status |
 | [`published-keys.json`](published-keys.json) | The production signing key id, mirrored from [closuredrill.com](https://closuredrill.com/.well-known/act-keys.json) |
-| [`samples/`](samples/) | Four demo packs at the newest receipt profile: one that closed, one that leaked, one where an exchanged token outlived its parent, and one where a scheduled job kept firing after the kill switch. Older packs, one per earlier profile, are in `samples/older/` |
+| [`samples/`](samples/) | Four demo packs at the newest receipt profile: one that closed, one that leaked, one where an exchanged token outlived its parent, and one where a scheduled job kept firing after the kill switch. Packs from earlier toolkits are in `samples/older/` |
 
-The drill engine itself is not here. You don't need it to check a pack, and that's the point.
+You don't need the drill engine to check a pack, so it isn't here.
 
 ## Why you'd want this
 
@@ -53,7 +53,7 @@ An evidence pack answers those questions with math instead of trust:
 
 You need Python 3.11 or newer and the `cryptography` package.
 
-1. Get the verifier from this repository, not from the pack. Pin a release tag or commit so you know exactly what you ran.
+1. Get the verifier from this repository, not from the pack. Note the commit you used (`git rev-parse HEAD`) so you can say exactly what you ran.
 
    ```bash
    git clone https://github.com/RunTimeAdmin/closure-verify
@@ -111,9 +111,9 @@ Verifier versions in this repository:
 | 0.4.0 | `act-closure-receipt/0.5` | `92f2450304d14759252fa47c9fdd036c8e4bde586e515a6572122b800541c1a3` |
 | 0.4.1 | `act-closure-receipt/0.5` | `6bd0bc2e07f701eb062e14e7c1f7cebd7d2b47efa05142a62f505c666c3f7150` |
 
-The copy at the top of this repository is the newest. It checks profile 0.5 packs (toolkit 0.4.x), profile 0.4 packs (toolkit 0.3.0) and profile 0.3 packs (toolkit 0.2.4 and 0.2.5), with a few stricter rules (see [SPEC.md](SPEC.md)). A 0.3 or 0.4 pack gets exactly the receipt it got before, and so does every 0.5 pack that reached the revoke (0.4.1 changed one rule, for a drill that stopped before it). The packs in `samples/older/` were made by older toolkits and pass it.
+The copy at the top of this repository is the newest, and it checks all three receipt profiles, each by its own rules ([SPEC.md](SPEC.md) has them). One case needs the pack's own verifier: a toolkit 0.4.0 drill that stopped before the revoke.
 
-A pack made by another toolkit version may carry a different verifier. The verifier tells you when a receipt uses a profile it doesn't check; use the matching tagged version from this repository.
+The verifier tells you when a receipt uses a profile it doesn't check. Run `git pull` to get the newest verifier and try again; for a profile older than 0.3, use the verifier that came with the pack.
 
 ## Try it on the samples
 
@@ -124,7 +124,7 @@ A pack made by another toolkit version may carry a different verifier. The verif
 - `samples/leaky-exchange`: the kill switch works on the agent's own token, but a token the agent swapped for it (RFC 8693 token exchange) before revocation keeps working. Status `FAILED`, with only `tickets-api-exchanged` unresolved.
 - `samples/leaky-cron`: the kill switch works on every token, but the vendor's scheduler keeps running a job the agent created before revocation, while the agent's webhook does stop. Status `FAILED`, with only `pending:recurring-sync` unresolved.
 
-`samples/older/` keeps one pack from each earlier toolkit, so you can see that every verifier version still checks them. [samples/README.md](samples/README.md) lists them with their key ids.
+`samples/older/` keeps packs from earlier toolkits, so you can see that the newest verifier still checks them. [samples/README.md](samples/README.md) lists them with their key ids.
 
 They're signed with throwaway demo keys, not the production key. Each private half was deleted after signing, so nobody can sign another pack with it.
 
@@ -158,24 +158,25 @@ Then break something on purpose. Change one character in `samples/contained/repo
 
 Open `report.html` in any sample to see what a customer receives.
 
-## What a verified pack proves, and what it doesn't
+## Reading a verified pack
 
-It proves that, for each authority path in the declared plan:
+A verified `CLOSED` means that, for each authority path in the declared plan:
 
 - the old credential worked before revocation (so a later refusal means something),
 - it then started being refused before the deadline and stayed refused for the whole soak period,
-- a second credential that was not revoked kept working on the same system at the same time (when the plan declares one), so the system wasn't simply refusing everyone,
+- a second credential that was not revoked kept working on the same system at the same time (when the plan declares one), so the system wasn't simply refusing everyone.
 
-and that the issuer refused to mint a new token for the agent, that nothing in the pack changed after signing, that the status follows from the evidence, and that the key you pinned signed it.
+It also means the issuer refused to mint a new token for the agent (when the plan has issuance tests), any job or webhook seeded before revocation stopped firing, nothing in the pack changed after signing, the status follows from the evidence, and the key you pinned signed it.
 
-It does not prove:
+To see what a result covers, read three things along with the status:
 
-- **That the evidence is true.** The tester runs the probes and writes the log. You're trusting the tester the way you trust any penetration test report. What the pack removes is the need to trust their summary, their editing and their arithmetic.
-- **Anything about paths nobody declared.** Read the path list in the report, not just the status. The receipt lists `undeclared_paths` under `coverage.excludes` for this reason.
-- **That all queued or delegated work stops.** From receipt profile 0.5 a drill can seed a scheduled job or webhook before revocation, with a control copy on the same scheduler, and check the agent's copy stops firing (`coverage.pending`, `x_act.pending`). Those are samples, not an inventory of what the agent queued, so `undeclared_pending_operations` stays in `coverage.excludes`. The vendor runs the canary sink the drill reads, so a vendor could hide a fire: `observer_vendor_controlled` says so. Without seeded items, pending work is out of scope (`pending_operations`). Retries and child agents are out of scope either way. From receipt profile 0.4 a drill can mint delegated credentials before revocation (an exchanged token, an API key the agent creates) and probe them like any other path, but only the ones the plan declares. `coverage.derived_credentials` lists them, and `derived_credentials_unprobed` in `coverage.excludes` means something was minted that no probe checked.
-- **Compliance with a standard.** State names follow [draft-watts-oauth-agent-revocation-closure](https://datatracker.ietf.org/doc/draft-watts-oauth-agent-revocation-closure/), an individual Internet-Draft, not a standard. The receipt format is this toolkit's own profile, described in [SPEC.md](SPEC.md).
+1. The path list in `report.html`. The drill tested those paths and no others.
+2. `coverage.excludes` in `receipt.json`. It names what that drill left out, such as paths with no control credential.
+3. The "Limits of this test" section of the report.
 
-Always read `coverage.excludes` in `receipt.json`. It lists what that particular drill did not cover, such as paths with no control credential.
+The probes are the tester's own work, as in any penetration test, so choose a tester you trust to run them. [SPEC.md](SPEC.md#9-what-a-verified-pack-covers) sets out the full scope of a verified pack and each `coverage.excludes` value.
+
+State names follow [draft-watts-oauth-agent-revocation-closure](https://datatracker.ietf.org/doc/draft-watts-oauth-agent-revocation-closure/), an individual Internet-Draft. The receipt format is this toolkit's own profile, described in [SPEC.md](SPEC.md).
 
 ## Writing your own verifier
 
